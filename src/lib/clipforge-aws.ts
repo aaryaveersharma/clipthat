@@ -331,7 +331,7 @@ export async function waitForWorkerReady(
   taskArn: string,
   jobToken: string
 ): Promise<string> {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 150; i++) {
     const { status, publicIp, stoppedReason } = await resolveTaskStatusAndIp(cfg, ecs, taskArn);
     if (status === 'STOPPED') {
       throw new Error(
@@ -342,14 +342,14 @@ export async function waitForWorkerReady(
       try {
         const res = await fetch(`http://${publicIp}:8080/internal/health`, {
           headers: { 'X-Job-Token': jobToken },
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(2000),
         });
         if (res.ok) return publicIp;
       } catch {
-        // Retry until port 8080 binds
+        // Retry quickly until port 8080 binds
       }
     }
-    await new Promise((r) => setTimeout(r, 2000));
+    await new Promise((r) => setTimeout(r, 800));
   }
   throw new Error('Timed out waiting for Fargate worker to boot.');
 }

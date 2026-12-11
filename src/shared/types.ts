@@ -32,6 +32,7 @@ export interface LiveJobStatus {
   message: string;
   duration_sec?: number | null;
   word_count?: number | null;
+  elapsed_sec?: number | null;
   clips?: ShortClipInfo[];
   zip_ready?: boolean;
   wiped?: boolean;

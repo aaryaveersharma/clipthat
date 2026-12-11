@@ -241,7 +241,7 @@ export default function ClipThatHomePage() {
     };
 
     void poll();
-    const timer = window.setInterval(() => void poll(), 2500);
+    const timer = window.setInterval(() => void poll(), 1000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -669,6 +669,9 @@ export default function ClipThatHomePage() {
                     <div>
                       <p className="text-xs font-mono text-white/50 tabular-nums">
                         Live Session · {jobStatus.job_id.slice(0, 8)}
+                        {typeof jobStatus.elapsed_sec === 'number' && jobStatus.elapsed_sec > 0
+                          ? ` · ${jobStatus.elapsed_sec.toFixed(1)}s`
+                          : ''}
                       </p>
                       <h2 className="mt-1 font-display text-lg font-semibold text-white">
                         {jobStatus.stage === 'ready'

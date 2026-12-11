@@ -1,0 +1,40 @@
+FROM --platform=$TARGETPLATFORM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    OMP_NUM_THREADS=2 \
+    CT2_VERBOSE=0 \
+    WHISPER_MODEL_DIR=/opt/whisper-models \
+    WHISPER_MODEL_SIZE=base
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    fonts-dejavu-core \
+    ca-certificates \
+    curl \
+    unzip \
+    && ARCH="$(uname -m)" \
+    && if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then \
+         DENO_URL="https://github.com/denoland/deno/releases/latest/download/deno-aarch64-unknown-linux-gnu.zip"; \
+       else \
+         DENO_URL="https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"; \
+       fi \
+    && curl -fsSL "$DENO_URL" -o /tmp/deno.zip \
+    && unzip -q /tmp/deno.zip -d /usr/local/bin \
+    && chmod +x /usr/local/bin/deno \
+    && rm -rf /tmp/deno.zip /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir --upgrade "yt-dlp[default] @ https://github.com/yt-dlp/yt-dlp/archive/master.tar.gz"
+
+# Pre-download lightweight faster-whisper 'base' (int8) model for fast CPU inference & minimal image size
+RUN mkdir -p /opt/whisper-models && python3 -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8', download_root='/opt/whisper-models')"
+
+COPY safety_guard.py worker.py cookies.txt.template ./
+
+EXPOSE 8080
+
+CMD ["python", "-u", "worker.py"]

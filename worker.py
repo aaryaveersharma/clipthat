@@ -1,10 +1,11 @@
 """
 AWS ECS Fargate Worker (ARM64 / Graviton, 2 vCPU, 4 GB RAM).
-Processes a single video inside ephemeral /tmp/{job_id}/ using ONLY:
-  - yt-dlp (YouTube fetch with YT_COOKIES_B64) or direct streamed MP4/MOV
-  - faster-whisper 'small' (int8) local CPU transcription (word_timestamps=True)
-  - Amazon Bedrock (amazon.nova-lite-v1:0 via boto3 converse API)
-  - FFmpeg 9:16 (1080x1920) vertical rendering with styled .ass captions
+Optimized for rapid end-to-end Shorts generation inside ephemeral /tmp/{job_id}/:
+  - Immediate uvicorn health binding (Whisper lazy-preloaded concurrently during download)
+  - Single-pass yt-dlp + deno EJS solver + concurrent fragments (no --sleep-requests delay)
+  - faster-whisper 'base' (int8) local CPU transcription with word timestamps
+  - Amazon Bedrock (amazon.nova-lite-v1:0) with fast-fail 1-attempt throttling guard -> instant local fallback
+  - Parallel 2-worker FFmpeg 9:16 (-preset superfast) rendering + styled .ass captions
   - 10-minute self-destruct watchdog + instant post-download wipe & container exit
 
 Zero S3, zero Amazon Transcribe, zero external storage.
@@ -13,6 +14,7 @@ Zero S3, zero Amazon Transcribe, zero external storage.
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import gc
 import gzip
 import hmac
@@ -25,16 +27,15 @@ import subprocess
 import threading
 import time
 import zipfile
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
 import boto3
 import uvicorn
+from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
-from faster_whisper import WhisperModel
 
 from safety_guard import check_disk_space
 
@@ -65,6 +66,7 @@ YT_COOKIES_B64 = os.environ.get("YT_COOKIES_B64", "").strip()
 YT_COOKIES_GZ_B64 = os.environ.get("YT_COOKIES_GZ_B64", "").strip()
 WAIT_FOR_COOKIES = os.environ.get("WAIT_FOR_COOKIES", "").strip() == "1"
 WHISPER_MODEL_DIR = os.environ.get("WHISPER_MODEL_DIR", "/opt/whisper-models").strip()
+WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL_SIZE", "base").strip()
 
 if not re.fullmatch(r"[a-f0-9-]{36}", JOB_ID):
     raise RuntimeError("Invalid or missing JOB_ID UUID.")
@@ -84,13 +86,20 @@ streamed_cookies_b64: Optional[str] = None
 active_downloads = 0
 self_destruct_deadline: Optional[float] = None
 
+# Whisper preloader state (runs in background while video downloads)
+whisper_lock = threading.Lock()
+preloaded_whisper_model: Any = None
+whisper_preload_error: Optional[str] = None
+whisper_preload_done = threading.Event()
+
 job_state: Dict[str, Any] = {
     "job_id": JOB_ID,
     "input_mode": INPUT_MODE,
-    "stage": "initializing" if INPUT_MODE == "youtube" else "awaiting_upload",
-    "message": "Container initialized",
+    "stage": "downloading_video" if INPUT_MODE == "youtube" else "awaiting_upload",
+    "message": "Fetching YouTube video stream..." if INPUT_MODE == "youtube" else "Container ready for upload.",
     "duration_sec": None,
     "word_count": None,
+    "elapsed_sec": 0.0,
     "clips": [],
     "zip_ready": False,
     "wiped": False,
@@ -166,6 +175,32 @@ def _start_self_destruct_watchdog(seconds: int = SELF_DESTRUCT_SECONDS) -> None:
     threading.Thread(target=_watch, daemon=True).start()
 
 
+def _start_whisper_preload() -> None:
+    def _load() -> None:
+        global preloaded_whisper_model, whisper_preload_error
+        try:
+            from faster_whisper import WhisperModel
+
+            model = WhisperModel(
+                WHISPER_MODEL_SIZE,
+                device="cpu",
+                compute_type="int8",
+                download_root=WHISPER_MODEL_DIR,
+                local_files_only=True,
+                cpu_threads=2,
+                num_workers=1,
+            )
+            with whisper_lock:
+                preloaded_whisper_model = model
+        except Exception as exc:
+            whisper_preload_error = str(exc)
+            logger.warning("Whisper preload warning: %s", exc)
+        finally:
+            whisper_preload_done.set()
+
+    threading.Thread(target=_load, daemon=True).start()
+
+
 def _validate_youtube_url(raw_url: str) -> str:
     parsed = urlparse(raw_url.strip())
     if parsed.scheme not in {"http", "https"}:
@@ -181,6 +216,9 @@ def _validate_youtube_url(raw_url: str) -> str:
         parts = parsed.path.split("/")
         video_id = parts[2] if len(parts) > 2 else ""
     elif parsed.path.startswith("/embed/"):
+        parts = parsed.path.split("/")
+        video_id = parts[2] if len(parts) > 2 else ""
+    elif parsed.path.startswith("/live/"):
         parts = parsed.path.split("/")
         video_id = parts[2] if len(parts) > 2 else ""
     else:
@@ -235,65 +273,61 @@ def _probe_duration_ffprobe(media_path: str) -> float:
 
 
 def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tuple[str, float]:
-    base_args = [
-        "yt-dlp",
-        "--no-playlist",
-        "--sleep-requests",
-        "2",
-        "--extractor-args",
-        "youtube:player_client=web,mweb",
-    ]
-    if cookies_file and os.path.exists(cookies_file):
-        base_args.extend(["--cookies", cookies_file])
-
-    _update_state(stage="checking_duration", message="Checking video metadata and 30-minute limit...")
-    meta_proc = subprocess.run(
-        [*base_args, "--dump-json", "--no-download", canonical_url],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if meta_proc.returncode != 0:
-        err = (meta_proc.stderr or meta_proc.stdout or "yt-dlp metadata check failed").strip()
-        raise RuntimeError(f"YouTube fetch error: {err[:300]}")
-
-    meta = json.loads(meta_proc.stdout.splitlines()[0])
-    duration = float(meta.get("duration") or 0.0)
-    if duration > MAX_VIDEO_DURATION_SEC:
-        raise ValueError("Please upload a video 30 minutes or shorter.")
-
-    _update_state(
-        stage="downloading_video",
-        duration_sec=duration,
-        message="Downloading 1080p stream via yt-dlp...",
-    )
+    _update_state(stage="downloading_video", message="Downloading stream via fast single-pass yt-dlp...")
     output_mp4 = os.path.join(JOB_DIR, "source.mp4")
-    dl_proc = subprocess.run(
-        [
-            *base_args,
+
+    def _run_yt_dlp(extra_client_args: Optional[str] = None) -> subprocess.CompletedProcess[str]:
+        cmd = [
+            "yt-dlp",
+            "--no-playlist",
+            "--no-warnings",
+            "--concurrent-fragments",
+            "4",
+            "--match-filter",
+            f"duration <= {MAX_VIDEO_DURATION_SEC}",
             "-f",
-            "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]",
             "--merge-output-format",
             "mp4",
             "-o",
             output_mp4,
-            canonical_url,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+        ]
+        if extra_client_args:
+            cmd.extend(["--extractor-args", extra_client_args])
+        if cookies_file and os.path.exists(cookies_file):
+            cmd.extend(["--cookies", cookies_file])
+        cmd.append(canonical_url)
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    # Pass 1: Default smart client (deno + yt-dlp-ejs + cookies)
+    dl_proc = _run_yt_dlp()
+    combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
+
+    # Check if rejected solely due to 30-minute match filter
+    if not os.path.exists(output_mp4) and "does not pass filter" in combined_out.lower():
+        raise ValueError("Please upload a video 30 minutes or shorter.")
+
+    # Pass 2: Fallback without mweb if initial client failed
+    if dl_proc.returncode != 0 or not os.path.exists(output_mp4):
+        logger.warning("Primary yt-dlp attempt failed (%s); retrying with tv/android client.", combined_out[:220])
+        dl_proc = _run_yt_dlp("youtube:player_client=tv,android,web")
+        combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
+        if not os.path.exists(output_mp4) and "does not pass filter" in combined_out.lower():
+            raise ValueError("Please upload a video 30 minutes or shorter.")
+
     if dl_proc.returncode != 0 or not os.path.exists(output_mp4):
         err = (dl_proc.stderr or dl_proc.stdout or "yt-dlp download failed").strip()
-        raise RuntimeError(f"YouTube download error: {err[:300]}")
+        raise RuntimeError(f"YouTube fetch error: {err[:300]}")
 
     actual_duration = _probe_duration_ffprobe(output_mp4)
     if actual_duration > MAX_VIDEO_DURATION_SEC:
         raise ValueError("Please upload a video 30 minutes or shorter.")
+    _update_state(duration_sec=actual_duration)
     return output_mp4, actual_duration
 
 
 def _transcribe_with_faster_whisper(video_path: str) -> tuple[List[Dict[str, Any]], int]:
+    global preloaded_whisper_model
     _update_state(stage="transcribing", message="Extracting audio & running local faster-whisper...")
     audio_wav = os.path.join(JOB_DIR, "audio.wav")
     subprocess.run(
@@ -307,6 +341,8 @@ def _transcribe_with_faster_whisper(video_path: str) -> tuple[List[Dict[str, Any
             "1",
             "-ar",
             "16000",
+            "-c:a",
+            "pcm_s16le",
             "-threads",
             "2",
             audio_wav,
@@ -315,22 +351,33 @@ def _transcribe_with_faster_whisper(video_path: str) -> tuple[List[Dict[str, Any
         check=True,
     )
 
-    model = WhisperModel(
-        "small",
-        device="cpu",
-        compute_type="int8",
-        download_root=WHISPER_MODEL_DIR,
-        local_files_only=True,
-        cpu_threads=2,
-        num_workers=1,
-    )
+    whisper_preload_done.wait(timeout=30)
+    with whisper_lock:
+        model = preloaded_whisper_model
+        preloaded_whisper_model = None
+
+    if model is None:
+        from faster_whisper import WhisperModel
+
+        model = WhisperModel(
+            WHISPER_MODEL_SIZE,
+            device="cpu",
+            compute_type="int8",
+            download_root=WHISPER_MODEL_DIR,
+            local_files_only=True,
+            cpu_threads=2,
+            num_workers=1,
+        )
+
     words: List[Dict[str, Any]] = []
     try:
         segments, _ = model.transcribe(
             audio_wav,
             word_timestamps=True,
             vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 500},
             beam_size=1,
+            condition_on_previous_text=False,
         )
         for seg in segments:
             if seg.words:
@@ -386,7 +433,11 @@ def _group_words_for_prompt(words: List[Dict[str, Any]]) -> str:
 
 
 def _converse_nova_lite(prompt: str) -> tuple[str, int, int]:
-    bedrock = boto3.client("bedrock-runtime", region_name=AWS_REGION)
+    bedrock = boto3.client(
+        "bedrock-runtime",
+        region_name=AWS_REGION,
+        config=BotoConfig(retries={"max_attempts": 1}, connect_timeout=4, read_timeout=12),
+    )
     candidate_models = ["amazon.nova-lite-v1:0"]
     if AWS_REGION.startswith("us-"):
         candidate_models.append("us.amazon.nova-lite-v1:0")
@@ -417,6 +468,8 @@ def _converse_nova_lite(prompt: str) -> tuple[str, int, int]:
             last_err = exc
             code = exc.response.get("Error", {}).get("Code", "")
             msg = exc.response.get("Error", {}).get("Message", "")
+            if code == "ThrottlingException" or "too many tokens" in msg.lower():
+                raise
             if code == "ValidationException" and "inference profile" in msg.lower():
                 continue
             raise
@@ -444,7 +497,6 @@ def _local_fallback_hooks(
             }
         ]
 
-    # Build ~42s non-overlapping windows snapped to word boundaries, scored by speech density
     target_len = 42.0
     max_clips = min(5, max(1, int(total_duration // 32.0)))
     step = total_duration / max_clips
@@ -458,14 +510,20 @@ def _local_fallback_hooks(
             w_end = w_start + 59.0
         seg_words = [w for w in words if w["start"] >= w_start and w["end"] <= w_end]
         if seg_words:
-            # Snap cleanly to sentence / phrase start & end
             w_start = max(0.0, seg_words[0]["start"] - 0.15)
-            w_end = min(total_duration, max(w_start + 30.0, min(w_start + 58.0, seg_words[-1]["end"] + 0.2)))
+            w_end = min(
+                total_duration,
+                max(w_start + 30.0, min(w_start + 58.0, seg_words[-1]["end"] + 0.2)),
+            )
             if w_end - w_start < 30.0:
                 w_start = max(0.0, w_end - 30.0)
         hook_text = " ".join(w["word"] for w in seg_words[:14]).strip() or f"Highlight moment #{i + 1}"
         title_words = " ".join(w["word"] for w in seg_words[:6]).strip()
-        title = (title_words[:60] + "...") if len(title_words) > 60 else (title_words or f"Viral Highlight #{i + 1}")
+        title = (
+            (title_words[:60] + "...")
+            if len(title_words) > 60
+            else (title_words or f"Viral Highlight #{i + 1}")
+        )
         hooks.append(
             {
                 "index": i + 1,
@@ -483,7 +541,7 @@ def _local_fallback_hooks(
 def _select_viral_hooks(
     words: List[Dict[str, Any]], total_duration: float
 ) -> tuple[List[Dict[str, Any]], int, int, Optional[str]]:
-    _update_state(stage="selecting_hooks", message="Selecting up to 5 viral hooks via Bedrock Nova Lite...")
+    _update_state(stage="selecting_hooks", message="Selecting viral hooks via Bedrock Nova Lite...")
     transcript_text = _group_words_for_prompt(words)
     prompt = (
         f"You are an expert YouTube Shorts editor. Analyze this transcript "
@@ -499,11 +557,7 @@ def _select_viral_hooks(
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "ClientError")
         msg = exc.response.get("Error", {}).get("Message", str(exc))
-        logger.warning("Bedrock Nova Lite unavailable (%s: %s); using local speech-density hook selector.", code, msg)
-        _update_state(
-            stage="selecting_hooks",
-            message="Bedrock daily token limit reached; selecting top hooks locally...",
-        )
+        logger.warning("Bedrock Nova Lite throttled/unavailable (%s: %s); selecting hooks locally.", code, msg)
         return _local_fallback_hooks(words, total_duration), 0, 0, f"{code}: {msg}"
 
     cleaned = re.sub(r"^```(?:json)?|```$", "", raw_reply.strip(), flags=re.MULTILINE).strip()
@@ -523,7 +577,6 @@ def _select_viral_hooks(
         start = max(0.0, float(item.get("start_sec", 0.0)))
         end = min(total_duration, float(item.get("end_sec", start + 45.0)))
 
-        # Strictly clamp every clip to [30s, 59s] when total duration permits
         if total_duration >= 30.0:
             if end - start > 59.0:
                 end = start + 59.0
@@ -606,61 +659,74 @@ def _write_ass_subtitles(
     return True
 
 
+def _render_single_clip(
+    source_path: str, words: List[Dict[str, Any]], clip: Dict[str, Any]
+) -> str:
+    idx = clip["index"]
+    ass_path = os.path.join(JOB_DIR, f"short_{idx}.ass")
+    out_mp4 = os.path.join(JOB_DIR, clip["filename"])
+    has_subs = _write_ass_subtitles(words, clip["start_sec"], clip["end_sec"], ass_path)
+
+    vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
+    if has_subs and os.path.exists(ass_path):
+        escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
+        vf += f",ass='{escaped_ass}'"
+
+    duration = max(1.0, clip["end_sec"] - clip["start_sec"])
+    proc = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            f"{clip['start_sec']:.2f}",
+            "-i",
+            source_path,
+            "-t",
+            f"{duration:.2f}",
+            "-vf",
+            vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "superfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-threads",
+            "1",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            out_mp4,
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if os.path.exists(ass_path):
+        os.remove(ass_path)
+    if proc.returncode != 0 or not os.path.exists(out_mp4):
+        err_msg = (proc.stderr or b"FFmpeg encode failed").decode("utf-8", "ignore")
+        raise RuntimeError(f"FFmpeg render error on clip {idx}: {err_msg[-240:]}")
+    clip["size_bytes"] = os.path.getsize(out_mp4)
+    return out_mp4
+
+
 def _render_shorts_and_zip(
     source_path: str, words: List[Dict[str, Any]], hooks: List[Dict[str, Any]]
 ) -> str:
-    _update_state(stage="rendering_shorts", message="Rendering 9:16 1080x1920 Shorts via FFmpeg...")
-    rendered_paths: List[str] = []
+    _update_state(stage="rendering_shorts", message=f"Rendering {len(hooks)} vertical 1080x1920 Shorts...")
+    workers = min(2, max(1, len(hooks)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [
+            pool.submit(_render_single_clip, source_path, words, clip)
+            for clip in hooks
+        ]
+        rendered_paths = [f.result() for f in futures]
 
-    for clip in hooks:
-        idx = clip["index"]
-        ass_path = os.path.join(JOB_DIR, f"short_{idx}.ass")
-        out_mp4 = os.path.join(JOB_DIR, clip["filename"])
-        has_subs = _write_ass_subtitles(words, clip["start_sec"], clip["end_sec"], ass_path)
-
-        vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
-        if has_subs and os.path.exists(ass_path):
-            escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
-            vf += f",ass='{escaped_ass}'"
-
-        duration = max(1.0, clip["end_sec"] - clip["start_sec"])
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-ss",
-                f"{clip['start_sec']:.2f}",
-                "-i",
-                source_path,
-                "-t",
-                f"{duration:.2f}",
-                "-vf",
-                vf,
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "22",
-                "-threads",
-                "2",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-movflags",
-                "+faststart",
-                out_mp4,
-            ],
-            capture_output=True,
-            check=True,
-        )
-        clip["size_bytes"] = os.path.getsize(out_mp4)
-        rendered_paths.append(out_mp4)
-        if os.path.exists(ass_path):
-            os.remove(ass_path)
-
-    # Delete source video immediately before zipping to keep disk minimal
     if os.path.exists(source_path):
         os.remove(source_path)
 
@@ -675,11 +741,14 @@ def _run_pipeline() -> None:
     cookies_file: Optional[str] = None
     try:
         check_disk_space("/tmp")
+        # Preload faster-whisper 'base' in background while downloading video
+        _start_whisper_preload()
+
         if INPUT_MODE == "youtube":
             canonical_url = _validate_youtube_url(YOUTUBE_URL)
             if WAIT_FOR_COOKIES and not YT_COOKIES_GZ_B64 and not YT_COOKIES_B64:
-                _update_state(stage="booting_worker", message="Syncing session cookies cleanly...")
-                cookies_ready_event.wait(timeout=30)
+                _update_state(stage="downloading_video", message="Syncing session cookies...")
+                cookies_ready_event.wait(timeout=15)
             cookies_file = _decode_cookies()
             source_path, duration = _fetch_youtube_video(canonical_url, cookies_file)
         else:
@@ -736,16 +805,16 @@ def _run_pipeline() -> None:
         _start_self_destruct_watchdog(SELF_DESTRUCT_SECONDS)
         _update_state(
             stage="ready",
-            message="Shorts ready. Download now before the 10-minute auto-delete timer expires.",
+            message=f"Shorts ready in {elapsed_sec:.1f}s. Download before the 10-minute auto-delete timer expires.",
             clips=hooks,
             zip_ready=True,
+            elapsed_sec=elapsed_sec,
             cost_audit=cost_audit,
         )
     except Exception as exc:
         logger.error("Job %s failed: %s", JOB_ID, exc)
         cleanup_job_files()
         _update_state(stage="failed", error=str(exc), message=str(exc))
-        # Give Render 45s to read the failure message before shutting down container
         _shutdown_after_delay(45.0)
     finally:
         if cookies_file and os.path.exists(cookies_file):
@@ -803,6 +872,7 @@ def internal_status(x_job_token: Optional[str] = Header(default=None)) -> JSONRe
     _require_token(x_job_token)
     with state_lock:
         payload = dict(job_state)
+        payload["elapsed_sec"] = round(time.monotonic() - JOB_START_TS, 1)
         if self_destruct_deadline is not None and not payload.get("wiped"):
             payload["self_destruct_remaining_sec"] = max(
                 0, int(round(self_destruct_deadline - time.monotonic()))
