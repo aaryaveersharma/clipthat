@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: clipforge-live-shorts
+    name: clipthat-live-shorts
     runtime: docker
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health

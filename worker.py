@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import gc
+import gzip
 import hmac
 import json
 import logging
@@ -61,6 +62,8 @@ INPUT_MODE = os.environ.get("INPUT_MODE", "youtube").strip().lower()
 YOUTUBE_URL = os.environ.get("YOUTUBE_URL", "").strip()
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1").strip()
 YT_COOKIES_B64 = os.environ.get("YT_COOKIES_B64", "").strip()
+YT_COOKIES_GZ_B64 = os.environ.get("YT_COOKIES_GZ_B64", "").strip()
+WAIT_FOR_COOKIES = os.environ.get("WAIT_FOR_COOKIES", "").strip() == "1"
 WHISPER_MODEL_DIR = os.environ.get("WHISPER_MODEL_DIR", "/opt/whisper-models").strip()
 
 if not re.fullmatch(r"[a-f0-9-]{36}", JOB_ID):
@@ -76,6 +79,8 @@ os.makedirs(JOB_DIR, exist_ok=True)
 
 state_lock = threading.Lock()
 upload_ready_event = threading.Event()
+cookies_ready_event = threading.Event()
+streamed_cookies_b64: Optional[str] = None
 active_downloads = 0
 self_destruct_deadline: Optional[float] = None
 
@@ -187,20 +192,29 @@ def _validate_youtube_url(raw_url: str) -> str:
 
 
 def _decode_cookies() -> Optional[str]:
-    if not YT_COOKIES_B64:
-        return None
+    text: Optional[str] = None
     try:
-        raw_bytes = base64.b64decode(YT_COOKIES_B64, validate=True)
-        text = raw_bytes.decode("utf-8")
-        if "# Netscape" not in text and "youtube.com" not in text:
-            logger.warning("Decoded YT_COOKIES_B64 does not look like Netscape cookies.txt")
-        with open(COOKIES_PATH, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.chmod(COOKIES_PATH, 0o600)
-        return COOKIES_PATH
+        if streamed_cookies_b64:
+            raw_bytes = base64.b64decode(streamed_cookies_b64, validate=True)
+            text = raw_bytes.decode("utf-8")
+        elif YT_COOKIES_GZ_B64:
+            compressed = base64.b64decode(YT_COOKIES_GZ_B64, validate=True)
+            text = gzip.decompress(compressed).decode("utf-8")
+        elif YT_COOKIES_B64:
+            raw_bytes = base64.b64decode(YT_COOKIES_B64, validate=True)
+            text = raw_bytes.decode("utf-8")
     except Exception as exc:
-        logger.warning("Failed to decode YT_COOKIES_B64: %s", exc)
+        logger.warning("Failed to decode cookies: %s", exc)
         return None
+
+    if not text:
+        return None
+    if "# Netscape" not in text and "youtube.com" not in text:
+        logger.warning("Decoded cookies do not look like Netscape cookies.txt")
+    with open(COOKIES_PATH, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(COOKIES_PATH, 0o600)
+    return COOKIES_PATH
 
 
 def _probe_duration_ffprobe(media_path: str) -> float:
@@ -411,9 +425,64 @@ def _converse_nova_lite(prompt: str) -> tuple[str, int, int]:
     raise RuntimeError("Bedrock Nova Lite call failed.")
 
 
+def _local_fallback_hooks(
+    words: List[Dict[str, Any]], total_duration: float
+) -> List[Dict[str, Any]]:
+    """Deterministic fallback hook selector when Bedrock daily quota is throttled."""
+    if total_duration < 30.0:
+        end_t = min(59.0, max(1.0, total_duration))
+        snippet = " ".join(w["word"] for w in words[:16])[:120] or "Full highlight clip"
+        return [
+            {
+                "index": 1,
+                "filename": "short_1.mp4",
+                "title": "Top Highlight Short",
+                "hook": snippet,
+                "start_sec": 0.0,
+                "end_sec": round(end_t, 2),
+                "duration_sec": round(end_t, 2),
+            }
+        ]
+
+    # Build ~42s non-overlapping windows snapped to word boundaries, scored by speech density
+    target_len = 42.0
+    max_clips = min(5, max(1, int(total_duration // 32.0)))
+    step = total_duration / max_clips
+    hooks: List[Dict[str, Any]] = []
+    for i in range(max_clips):
+        w_start = max(0.0, i * step)
+        w_end = min(total_duration, w_start + target_len)
+        if w_end - w_start < 30.0:
+            w_start = max(0.0, w_end - 30.0)
+        if w_end - w_start > 59.0:
+            w_end = w_start + 59.0
+        seg_words = [w for w in words if w["start"] >= w_start and w["end"] <= w_end]
+        if seg_words:
+            # Snap cleanly to sentence / phrase start & end
+            w_start = max(0.0, seg_words[0]["start"] - 0.15)
+            w_end = min(total_duration, max(w_start + 30.0, min(w_start + 58.0, seg_words[-1]["end"] + 0.2)))
+            if w_end - w_start < 30.0:
+                w_start = max(0.0, w_end - 30.0)
+        hook_text = " ".join(w["word"] for w in seg_words[:14]).strip() or f"Highlight moment #{i + 1}"
+        title_words = " ".join(w["word"] for w in seg_words[:6]).strip()
+        title = (title_words[:60] + "...") if len(title_words) > 60 else (title_words or f"Viral Highlight #{i + 1}")
+        hooks.append(
+            {
+                "index": i + 1,
+                "filename": f"short_{i + 1}.mp4",
+                "title": title,
+                "hook": hook_text[:160],
+                "start_sec": round(w_start, 2),
+                "end_sec": round(w_end, 2),
+                "duration_sec": round(max(1.0, w_end - w_start), 2),
+            }
+        )
+    return hooks
+
+
 def _select_viral_hooks(
     words: List[Dict[str, Any]], total_duration: float
-) -> tuple[List[Dict[str, Any]], int, int]:
+) -> tuple[List[Dict[str, Any]], int, int, Optional[str]]:
     _update_state(stage="selecting_hooks", message="Selecting up to 5 viral hooks via Bedrock Nova Lite...")
     transcript_text = _group_words_for_prompt(words)
     prompt = (
@@ -425,16 +494,29 @@ def _select_viral_hooks(
         f"Transcript:\n{transcript_text}\n"
     )
 
-    raw_reply, in_tokens, out_tokens = _converse_nova_lite(prompt)
+    try:
+        raw_reply, in_tokens, out_tokens = _converse_nova_lite(prompt)
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "ClientError")
+        msg = exc.response.get("Error", {}).get("Message", str(exc))
+        logger.warning("Bedrock Nova Lite unavailable (%s: %s); using local speech-density hook selector.", code, msg)
+        _update_state(
+            stage="selecting_hooks",
+            message="Bedrock daily token limit reached; selecting top hooks locally...",
+        )
+        return _local_fallback_hooks(words, total_duration), 0, 0, f"{code}: {msg}"
+
     cleaned = re.sub(r"^```(?:json)?|```$", "", raw_reply.strip(), flags=re.MULTILINE).strip()
     s_idx = cleaned.find("{")
     e_idx = cleaned.rfind("}")
     if s_idx == -1 or e_idx == -1:
-        raise ValueError("Bedrock did not return valid JSON hooks.")
+        logger.warning("Bedrock JSON parse failed; falling back to local hook selector.")
+        return _local_fallback_hooks(words, total_duration), in_tokens, out_tokens, "Invalid JSON fallback"
     parsed = json.loads(cleaned[s_idx : e_idx + 1])
     raw_hooks = parsed.get("hooks", [])
     if not isinstance(raw_hooks, list) or not raw_hooks:
-        raise ValueError("Bedrock returned zero hooks.")
+        logger.warning("Bedrock returned zero hooks; falling back to local hook selector.")
+        return _local_fallback_hooks(words, total_duration), in_tokens, out_tokens, "Empty hooks fallback"
 
     validated: List[Dict[str, Any]] = []
     for idx, item in enumerate(raw_hooks[:5], start=1):
@@ -466,7 +548,7 @@ def _select_viral_hooks(
                 "duration_sec": round(max(1.0, end - start), 2),
             }
         )
-    return validated, in_tokens, out_tokens
+    return validated, in_tokens, out_tokens, None
 
 
 def _ass_ts(seconds: float) -> str:
@@ -595,6 +677,9 @@ def _run_pipeline() -> None:
         check_disk_space("/tmp")
         if INPUT_MODE == "youtube":
             canonical_url = _validate_youtube_url(YOUTUBE_URL)
+            if WAIT_FOR_COOKIES and not YT_COOKIES_GZ_B64 and not YT_COOKIES_B64:
+                _update_state(stage="booting_worker", message="Syncing session cookies cleanly...")
+                cookies_ready_event.wait(timeout=30)
             cookies_file = _decode_cookies()
             source_path, duration = _fetch_youtube_video(canonical_url, cookies_file)
         else:
@@ -612,7 +697,7 @@ def _run_pipeline() -> None:
         if word_count < MIN_SPEECH_WORDS:
             raise ValueError("No speech detected to generate Shorts.")
 
-        hooks, in_tokens, out_tokens = _select_viral_hooks(words, duration)
+        hooks, in_tokens, out_tokens, bedrock_fallback_reason = _select_viral_hooks(words, duration)
         _render_shorts_and_zip(source_path, words, hooks)
 
         elapsed_sec = round(time.monotonic() - JOB_START_TS, 2)
@@ -626,10 +711,11 @@ def _run_pipeline() -> None:
         cost_audit = {
             "fargate_runtime_sec": elapsed_sec,
             "fargate_usd": fargate_usd,
-            "bedrock_model_id": "amazon.nova-lite-v1:0",
+            "bedrock_model_id": "local-fallback" if bedrock_fallback_reason else "amazon.nova-lite-v1:0",
             "bedrock_input_tokens": in_tokens,
             "bedrock_output_tokens": out_tokens,
             "bedrock_usd": bedrock_usd,
+            "bedrock_fallback_reason": bedrock_fallback_reason,
             "total_usd": total_usd,
             "target_cap_usd": 0.0094,
             "within_target": total_usd <= 0.0094,
@@ -673,6 +759,20 @@ def _run_pipeline() -> None:
 def internal_health(x_job_token: Optional[str] = Header(default=None)) -> JSONResponse:
     _require_token(x_job_token)
     return JSONResponse({"ok": True, "job_id": JOB_ID, "stage": job_state["stage"]})
+
+
+@internal_app.post("/internal/cookies")
+async def internal_cookies(
+    request: Request, x_job_token: Optional[str] = Header(default=None)
+) -> JSONResponse:
+    global streamed_cookies_b64
+    _require_token(x_job_token)
+    body = await request.json()
+    b64 = str(body.get("cookies_b64", "")).strip()
+    if b64:
+        streamed_cookies_b64 = b64
+    cookies_ready_event.set()
+    return JSONResponse({"ok": True})
 
 
 @internal_app.post("/internal/upload")

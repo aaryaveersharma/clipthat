@@ -1,0 +1,106 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #000000;
+  --surface-elevated: #0d0d10;
+  --surface-composer: #141418;
+  --border-hairline: rgba(255, 255, 255, 0.11);
+  --text-primary: #ffffff;
+  --text-muted: #9e9ea9;
+  --accent-neon: #a8ff35;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  overflow-x: hidden;
+}
+
+.font-display {
+  font-family: var(--font-display), var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+}
+
+.font-mono {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+@keyframes aurora-beam-left {
+  0%,
+  100% {
+    transform: translate3d(-4%, -2%, 0) scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate3d(5%, 3%, 0) scale(1.06);
+    opacity: 0.78;
+  }
+}
+
+@keyframes aurora-beam-right {
+  0%,
+  100% {
+    transform: translate3d(4%, 0%, 0) scale(1.04);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(-5%, 4%, 0) scale(0.98);
+    opacity: 0.7;
+  }
+}
+
+@keyframes aurora-sheen {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, 12px, 0) rotate(1.5deg);
+  }
+}
+
+@keyframes slide-line-progress {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.aurora-layer-left {
+  animation: aurora-beam-left 14s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.aurora-layer-right {
+  animation: aurora-beam-right 18s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.aurora-layer-sheen {
+  animation: aurora-sheen 12s ease-in-out infinite;
+  will-change: transform;
+}
+
+.slide-progress-active {
+  transform-origin: left center;
+  animation-name: slide-line-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  will-change: transform;
+}
+
+.slide-progress-paused {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora-layer-left,
+  .aurora-layer-right,
+  .aurora-layer-sheen,
+  .slide-progress-active {
+    animation: none !important;
+  }
+}

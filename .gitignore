@@ -1,4 +1,5 @@
 node_modules/
+.next/
 build/
 dist/
 coverage/
@@ -10,4 +11,7 @@ coverage/
 __pycache__/
 *.pyc
 cookies.txt
-public/assets/aistudio/
+cookies*.txt
+*.csv
+*.tsbuildinfo
+next-env.d.ts

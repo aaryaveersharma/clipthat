@@ -16,9 +16,14 @@ export interface CostAudit {
   bedrock_input_tokens: number;
   bedrock_output_tokens: number;
   bedrock_usd: number;
+  bedrock_fallback_reason?: string | null;
   total_usd: number;
   target_cap_usd: number;
   within_target: boolean;
+}
+
+export interface CostAuditMetrics extends CostAudit {
+  job_id: string;
 }
 
 export interface LiveJobStatus {
@@ -48,11 +53,12 @@ export interface AdminHealthResponse {
     min_required_free_gb: number;
     active_fargate_tasks: number;
     max_concurrent_tasks: number;
+    ecs_check_error?: string | null;
   };
   cost_audit: {
     target_usd_per_30m_video: number;
     tracked_session_jobs: number;
     average_usd: number;
-    latest_job_cost: (CostAudit & { job_id: string }) | null;
+    latest_job_cost: CostAuditMetrics | null;
   };
 }
