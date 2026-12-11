@@ -1,0 +1,6 @@
+{
+  "name": "ClipForge",
+  "description": "Live-only YouTube Shorts generator running FastAPI on Render and ARM64 AWS Fargate with faster-whisper, Amazon Bedrock Nova Lite, and FFmpeg.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

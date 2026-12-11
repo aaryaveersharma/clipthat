@@ -1,0 +1,17 @@
+# Netscape HTTP Cookie File
+# https://curl.se/docs/httpcookies.html
+# This is a template for YouTube session cookies (used by yt-dlp via YT_COOKIES_B64).
+# Export real cookies from a logged-in YouTube browser session using a Netscape cookies.txt exporter,
+# base64-encode the file, and paste the string into Render's YT_COOKIES_B64 environment variable.
+#
+# Format: domain<TAB>include_subdomains<TAB>path<TAB>secure<TAB>expiry_epoch<TAB>name<TAB>value
+.youtube.com	TRUE	/	TRUE	1798761600	VISITOR_INFO1_LIVE	REPLACE_WITH_COOKIE_VALUE
+.youtube.com	TRUE	/	TRUE	1798761600	PREF	tz=UTC
+.youtube.com	TRUE	/	TRUE	1798761600	SID	REPLACE_WITH_COOKIE_VALUE
+.youtube.com	TRUE	/	TRUE	1798761600	HSID	REPLACE_WITH_COOKIE_VALUE
+.youtube.com	TRUE	/	TRUE	1798761600	SSID	REPLACE_WITH_COOKIE_VALUE
+.youtube.com	TRUE	/	TRUE	1798761600	APISID	REPLACE_WITH_COOKIE_VALUE
+.youtube.com	TRUE	/	TRUE	1798761600	SAPISID	REPLACE_WITH_COOKIE_VALUE
+.youtube.com	TRUE	/	TRUE	1798761600	__Secure-1PSID	REPLACE_WITH_COOKIE_VALUE
+.youtube.com	TRUE	/	TRUE	1798761600	__Secure-3PSID	REPLACE_WITH_COOKIE_VALUE
+.youtube.com	TRUE	/	TRUE	1798761600	LOGIN_INFO	REPLACE_WITH_COOKIE_VALUE
