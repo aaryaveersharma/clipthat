@@ -326,7 +326,7 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
             "--match-filter",
             f"duration <= {MAX_VIDEO_DURATION_SEC}",
             "-f",
-            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]",
+            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[width<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/bestvideo[width<=720]+bestaudio/best[height<=720]/best",
             "--merge-output-format",
             "mp4",
             "-o",
@@ -339,6 +339,14 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
         cmd.append(canonical_url)
         return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
+    def _has_valid_video(path: str) -> bool:
+        if not os.path.exists(path) or os.path.getsize(path) < 10240:
+            return False
+        try:
+            return _probe_duration_ffprobe(path) > 0.5
+        except Exception:
+            return False
+
     # Pass 1: Default smart client (deno + yt-dlp-ejs + cookies)
     dl_proc = _run_yt_dlp()
     combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
@@ -346,15 +354,15 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
     if not os.path.exists(output_mp4) and "does not pass filter" in combined_out.lower():
         raise ValueError("Please upload a video 30 minutes or shorter.")
 
-    # Pass 2: Fallback without mweb/broken player client variants if initial client failed
-    if dl_proc.returncode != 0 or not os.path.exists(output_mp4):
+    # Pass 2: Fallback without mweb/broken player client variants if initial client failed to produce valid MP4
+    if not _has_valid_video(output_mp4):
         logger.warning("Primary yt-dlp attempt failed (%s); retrying with android/tv client.", combined_out[:220])
         dl_proc = _run_yt_dlp("youtube:player_client=android,tv,web_safari")
         combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
         if not os.path.exists(output_mp4) and "does not pass filter" in combined_out.lower():
             raise ValueError("Please upload a video 30 minutes or shorter.")
 
-    if dl_proc.returncode != 0 or not os.path.exists(output_mp4):
+    if not _has_valid_video(output_mp4):
         err = (dl_proc.stderr or dl_proc.stdout or "yt-dlp download failed").strip()
         raise RuntimeError(f"YouTube fetch error: {err[:300]}")
 
