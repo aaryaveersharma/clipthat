@@ -1,11 +1,13 @@
 """
 AWS ECS Fargate Worker (ARM64 / Graviton, 2 vCPU, 4 GB RAM).
 Optimized for rapid end-to-end Shorts generation inside ephemeral /tmp/{job_id}/:
-  - Immediate uvicorn health binding (Whisper lazy-preloaded concurrently during download)
-  - Single-pass yt-dlp + deno EJS solver + concurrent fragments (no --sleep-requests delay)
-  - faster-whisper 'base' (int8) local CPU transcription with word timestamps
-  - Amazon Bedrock (amazon.nova-lite-v1:0) with fast-fail 1-attempt throttling guard -> instant local fallback
-  - Parallel 2-worker FFmpeg 9:16 (-preset superfast) rendering + styled .ass captions
+  - Immediate uvicorn health binding (Whisper 'base' preloaded concurrently during download)
+  - Single-pass yt-dlp + deno EJS solver + concurrent fragments + instant VTT subtitle capture
+  - Two-stage transcription for videos > 120s:
+      1) Instant YouTube VTT cue parsing OR fast 'tiny' (word_timestamps=False) hook scan
+      2) Segment-only audio extraction & 'base' (word_timestamps=True) strictly on selected 30-59s clips
+  - Amazon Bedrock (amazon.nova-lite-v1:0) with fast-fail throttling guard -> instant local fallback
+  - Parallel 2-worker FFmpeg 9:16 (-preset ultrafast) rendering + styled .ass captions
   - 10-minute self-destruct watchdog + instant post-download wipe & container exit
 
 Zero S3, zero Amazon Transcribe, zero external storage.
@@ -16,8 +18,10 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import gc
+import glob
 import gzip
 import hmac
+import html
 import json
 import logging
 import os
@@ -50,6 +54,9 @@ FARGATE_PER_SEC_USD = FARGATE_ARM64_HOURLY_USD / 3600.0
 NOVA_LITE_INPUT_PER_1K_USD = 0.00006
 NOVA_LITE_OUTPUT_PER_1K_USD = 0.00024
 MAX_VIDEO_DURATION_SEC = 1800  # 30 minutes hard gatekeeper
+SHORT_SINGLE_PASS_LIMIT_SEC = 120.0
+HARD_DISCOVERY_BUDGET_SEC = 75.0
+MAX_DISCOVERY_SAFETY_SEC = 105.0
 MIN_SPEECH_WORDS = 40
 SELF_DESTRUCT_SECONDS = 600  # 10 minutes
 COOKIES_PATH = "/tmp/cookies.txt"
@@ -86,7 +93,7 @@ streamed_cookies_b64: Optional[str] = None
 active_downloads = 0
 self_destruct_deadline: Optional[float] = None
 
-# Whisper preloader state (runs in background while video downloads)
+# Whisper preloader state (loads 'base' in background while video downloads)
 whisper_lock = threading.Lock()
 preloaded_whisper_model: Any = None
 whisper_preload_error: Optional[str] = None
@@ -175,21 +182,25 @@ def _start_self_destruct_watchdog(seconds: int = SELF_DESTRUCT_SECONDS) -> None:
     threading.Thread(target=_watch, daemon=True).start()
 
 
+def _load_whisper_model(size: str) -> Any:
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(
+        size,
+        device="cpu",
+        compute_type="int8",
+        download_root=WHISPER_MODEL_DIR,
+        local_files_only=True,
+        cpu_threads=2,
+        num_workers=1,
+    )
+
+
 def _start_whisper_preload() -> None:
     def _load() -> None:
         global preloaded_whisper_model, whisper_preload_error
         try:
-            from faster_whisper import WhisperModel
-
-            model = WhisperModel(
-                WHISPER_MODEL_SIZE,
-                device="cpu",
-                compute_type="int8",
-                download_root=WHISPER_MODEL_DIR,
-                local_files_only=True,
-                cpu_threads=2,
-                num_workers=1,
-            )
+            model = _load_whisper_model(WHISPER_MODEL_SIZE)
             with whisper_lock:
                 preloaded_whisper_model = model
         except Exception as exc:
@@ -199,6 +210,17 @@ def _start_whisper_preload() -> None:
             whisper_preload_done.set()
 
     threading.Thread(target=_load, daemon=True).start()
+
+
+def _consume_preloaded_base_model() -> Any:
+    global preloaded_whisper_model
+    whisper_preload_done.wait(timeout=30)
+    with whisper_lock:
+        model = preloaded_whisper_model
+        preloaded_whisper_model = None
+    if model is None:
+        model = _load_whisper_model(WHISPER_MODEL_SIZE)
+    return model
 
 
 def _validate_youtube_url(raw_url: str) -> str:
@@ -272,7 +294,19 @@ def _probe_duration_ffprobe(media_path: str) -> float:
     return float(out)
 
 
-def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tuple[str, float]:
+def _find_downloaded_vtt() -> Optional[str]:
+    candidates = sorted(glob.glob(os.path.join(JOB_DIR, "*.vtt")))
+    if not candidates:
+        return None
+    # Prefer English track if multiple tracks were written
+    for path in candidates:
+        lower = os.path.basename(path).lower()
+        if ".en" in lower:
+            return path
+    return candidates[0]
+
+
+def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tuple[str, float, Optional[str]]:
     _update_state(stage="downloading_video", message="Downloading stream via fast single-pass yt-dlp...")
     output_mp4 = os.path.join(JOB_DIR, "source.mp4")
 
@@ -283,6 +317,12 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
             "--no-warnings",
             "--concurrent-fragments",
             "4",
+            "--write-subs",
+            "--write-auto-subs",
+            "--sub-langs",
+            "en.*,en,hi,es",
+            "--sub-format",
+            "vtt",
             "--match-filter",
             f"duration <= {MAX_VIDEO_DURATION_SEC}",
             "-f",
@@ -303,14 +343,13 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
     dl_proc = _run_yt_dlp()
     combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
 
-    # Check if rejected solely due to 30-minute match filter
     if not os.path.exists(output_mp4) and "does not pass filter" in combined_out.lower():
         raise ValueError("Please upload a video 30 minutes or shorter.")
 
-    # Pass 2: Fallback without mweb if initial client failed
+    # Pass 2: Fallback without mweb/broken player client variants if initial client failed
     if dl_proc.returncode != 0 or not os.path.exists(output_mp4):
-        logger.warning("Primary yt-dlp attempt failed (%s); retrying with tv/android client.", combined_out[:220])
-        dl_proc = _run_yt_dlp("youtube:player_client=tv,android,web")
+        logger.warning("Primary yt-dlp attempt failed (%s); retrying with android/tv client.", combined_out[:220])
+        dl_proc = _run_yt_dlp("youtube:player_client=android,tv,web_safari")
         combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
         if not os.path.exists(output_mp4) and "does not pass filter" in combined_out.lower():
             raise ValueError("Please upload a video 30 minutes or shorter.")
@@ -323,19 +362,103 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
     if actual_duration > MAX_VIDEO_DURATION_SEC:
         raise ValueError("Please upload a video 30 minutes or shorter.")
     _update_state(duration_sec=actual_duration)
-    return output_mp4, actual_duration
+    vtt_path = _find_downloaded_vtt()
+    return output_mp4, actual_duration, vtt_path
 
 
-def _transcribe_with_faster_whisper(video_path: str) -> tuple[List[Dict[str, Any]], int]:
-    global preloaded_whisper_model
-    _update_state(stage="transcribing", message="Extracting audio & running local faster-whisper...")
-    audio_wav = os.path.join(JOB_DIR, "audio.wav")
-    subprocess.run(
+def _vtt_ts_to_sec(raw_ts: str) -> float:
+    parts = raw_ts.strip().replace(",", ".").split(":")
+    if len(parts) == 3:
+        h, m, s = parts
+        return int(h) * 3600 + int(m) * 60 + float(s)
+    if len(parts) == 2:
+        m, s = parts
+        return int(m) * 60 + float(s)
+    return float(parts[0])
+
+
+def _parse_vtt_words(vtt_path: str) -> List[Dict[str, Any]]:
+    """Fast WebVTT subtitle parser with rolling duplicate-line suppression."""
+    words: List[Dict[str, Any]] = []
+    if not vtt_path or not os.path.exists(vtt_path):
+        return words
+
+    with open(vtt_path, "r", encoding="utf-8", errors="ignore") as fh:
+        raw_text = fh.read()
+
+    ts_re = re.compile(
+        r"(\d{1,2}:)?\d{2}:\d{2}[.,]\d{3}\s*-->\s*(\d{1,2}:)?\d{2}:\d{2}[.,]\d{3}"
+    )
+    time_extract_re = re.compile(
+        r"((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})"
+    )
+    tag_re = re.compile(r"<[^>]+>")
+
+    blocks = re.split(r"\r?\n\r?\n+", raw_text.strip())
+    last_clean_line = ""
+
+    for block in blocks:
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        ts_line_idx = -1
+        for i, ln in enumerate(lines):
+            if ts_re.search(ln):
+                ts_line_idx = i
+                break
+        if ts_line_idx == -1:
+            continue
+
+        match = time_extract_re.search(lines[ts_line_idx])
+        if not match:
+            continue
+        c_start = _vtt_ts_to_sec(match.group(1))
+        c_end = max(c_start + 0.15, _vtt_ts_to_sec(match.group(2)))
+
+        body_lines = []
+        for ln in lines[ts_line_idx + 1 :]:
+            cleaned = html.unescape(tag_re.sub("", ln)).strip()
+            cleaned = re.sub(r"\s+", " ", cleaned)
+            if not cleaned:
+                continue
+            # YouTube auto-captions often repeat the previous line at the top of the next rolling cue
+            if cleaned == last_clean_line:
+                continue
+            body_lines.append(cleaned)
+
+        phrase = " ".join(body_lines).strip()
+        if not phrase:
+            continue
+        last_clean_line = body_lines[-1]
+
+        tokens = phrase.split()
+        span = max(0.2, c_end - c_start)
+        step = span / max(1, len(tokens))
+        for idx, token in enumerate(tokens):
+            words.append(
+                {
+                    "word": token,
+                    "start": round(c_start + idx * step, 3),
+                    "end": round(c_start + (idx + 1) * step, 3),
+                }
+            )
+    return words
+
+
+def _extract_audio_wav(
+    video_path: str,
+    audio_wav: str,
+    start_sec: Optional[float] = None,
+    duration_sec: Optional[float] = None,
+) -> None:
+    cmd = ["ffmpeg", "-y"]
+    if start_sec is not None:
+        cmd.extend(["-ss", f"{max(0.0, start_sec):.2f}"])
+    cmd.extend(["-i", video_path])
+    if duration_sec is not None:
+        cmd.extend(["-t", f"{max(0.5, duration_sec):.2f}"])
+    cmd.extend(
         [
-            "ffmpeg",
-            "-y",
-            "-i",
-            video_path,
             "-vn",
             "-ac",
             "1",
@@ -346,72 +469,174 @@ def _transcribe_with_faster_whisper(video_path: str) -> tuple[List[Dict[str, Any
             "-threads",
             "2",
             audio_wav,
-        ],
-        capture_output=True,
-        check=True,
+        ]
     )
+    subprocess.run(cmd, capture_output=True, check=True)
 
-    whisper_preload_done.wait(timeout=30)
-    with whisper_lock:
-        model = preloaded_whisper_model
-        preloaded_whisper_model = None
 
-    if model is None:
-        from faster_whisper import WhisperModel
-
-        model = WhisperModel(
-            WHISPER_MODEL_SIZE,
-            device="cpu",
-            compute_type="int8",
-            download_root=WHISPER_MODEL_DIR,
-            local_files_only=True,
-            cpu_threads=2,
-            num_workers=1,
-        )
-
+def _segments_to_words(segments: Any, offset_sec: float = 0.0) -> List[Dict[str, Any]]:
     words: List[Dict[str, Any]] = []
+    for seg in segments:
+        if getattr(seg, "words", None):
+            for w in seg.words:
+                token = (w.word or "").strip()
+                if token:
+                    words.append(
+                        {
+                            "word": token,
+                            "start": round(float(w.start) + offset_sec, 3),
+                            "end": round(float(w.end) + offset_sec, 3),
+                        }
+                    )
+        else:
+            text = (getattr(seg, "text", "") or "").strip()
+            if text:
+                parts = text.split()
+                s_t = float(seg.start) + offset_sec
+                e_t = max(s_t + 0.2, float(seg.end) + offset_sec)
+                step = (e_t - s_t) / max(1, len(parts))
+                for idx, token in enumerate(parts):
+                    words.append(
+                        {
+                            "word": token,
+                            "start": round(s_t + idx * step, 3),
+                            "end": round(s_t + (idx + 1) * step, 3),
+                        }
+                    )
+    return words
+
+
+def _transcribe_single_pass_short(video_path: str) -> List[Dict[str, Any]]:
+    """Fast single-pass 'base' word-timestamp transcription for short videos (<= 120s)."""
+    _update_state(stage="transcribing", message="Extracting audio & syncing word captions...")
+    audio_wav = os.path.join(JOB_DIR, "audio_short.wav")
+    _extract_audio_wav(video_path, audio_wav)
+    model = _consume_preloaded_base_model()
     try:
         segments, _ = model.transcribe(
             audio_wav,
             word_timestamps=True,
             vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 500},
+            vad_parameters={"min_silence_duration_ms": 450},
             beam_size=1,
             condition_on_previous_text=False,
         )
-        for seg in segments:
-            if seg.words:
-                for w in seg.words:
-                    token = (w.word or "").strip()
-                    if token:
-                        words.append(
-                            {
-                                "word": token,
-                                "start": float(w.start),
-                                "end": float(w.end),
-                            }
-                        )
-            else:
-                text = (seg.text or "").strip()
-                if text:
-                    parts = text.split()
-                    span = max(0.2, float(seg.end) - float(seg.start))
-                    step = span / max(1, len(parts))
-                    for idx, token in enumerate(parts):
-                        words.append(
-                            {
-                                "word": token,
-                                "start": float(seg.start) + idx * step,
-                                "end": float(seg.start) + (idx + 1) * step,
-                            }
-                        )
+        return _segments_to_words(segments, offset_sec=0.0)
     finally:
         del model
         gc.collect()
         if os.path.exists(audio_wav):
             os.remove(audio_wav)
 
-    return words, len(words)
+
+def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> List[Dict[str, Any]]:
+    """Stage 1 for long videos (> 120s) without subtitles: fast 'tiny' scan with word_timestamps=False."""
+    _update_state(stage="transcribing", message="Scanning video for viral hooks (0%)...")
+    audio_wav = os.path.join(JOB_DIR, "audio_discovery.wav")
+    _extract_audio_wav(video_path, audio_wav)
+    tiny_model = _load_whisper_model("tiny")
+    words: List[Dict[str, Any]] = []
+    scan_start = time.monotonic()
+    last_pct = -1
+
+    try:
+        segments, _ = tiny_model.transcribe(
+            audio_wav,
+            word_timestamps=False,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 500},
+            beam_size=1,
+            condition_on_previous_text=False,
+        )
+        for seg in segments:
+            text = (seg.text or "").strip()
+            if text:
+                parts = text.split()
+                s_t = float(seg.start)
+                e_t = max(s_t + 0.2, float(seg.end))
+                step = (e_t - s_t) / max(1, len(parts))
+                for idx, token in enumerate(parts):
+                    words.append(
+                        {
+                            "word": token,
+                            "start": round(s_t + idx * step, 3),
+                            "end": round(s_t + (idx + 1) * step, 3),
+                        }
+                    )
+
+            pct = min(99, max(1, int((float(seg.end) / max(1.0, total_duration)) * 100)))
+            if pct >= last_pct + 8:
+                last_pct = pct
+                _update_state(
+                    stage="transcribing",
+                    message=f"Scanning video for viral hooks ({pct}%)...",
+                )
+
+            elapsed_scan = time.monotonic() - scan_start
+            if elapsed_scan >= HARD_DISCOVERY_BUDGET_SEC and len(words) >= MIN_SPEECH_WORDS:
+                logger.info(
+                    "Discovery scan budget %.1fs reached with %d words at %.1fs/%.1fs; advancing to hook selection.",
+                    elapsed_scan,
+                    len(words),
+                    float(seg.end),
+                    total_duration,
+                )
+                break
+            if elapsed_scan >= MAX_DISCOVERY_SAFETY_SEC:
+                logger.warning("Max discovery safety timeout %.1fs reached; advancing.", elapsed_scan)
+                break
+    finally:
+        del tiny_model
+        gc.collect()
+        if os.path.exists(audio_wav):
+            os.remove(audio_wav)
+
+    return words
+
+
+def _transcribe_selected_clips(
+    source_path: str, hooks: List[Dict[str, Any]], fallback_words: List[Dict[str, Any]]
+) -> Dict[int, List[Dict[str, Any]]]:
+    """Stage 2: Extract ONLY selected 30-59s audio slices and transcribe with 'base' word_timestamps=True."""
+    _update_state(
+        stage="transcribing",
+        message=f"Syncing word-accurate captions across {len(hooks)} selected Shorts...",
+    )
+    model = _consume_preloaded_base_model()
+    words_by_clip: Dict[int, List[Dict[str, Any]]] = {}
+
+    try:
+        for clip in hooks:
+            idx = clip["index"]
+            start_s = float(clip["start_sec"])
+            clip_dur = max(1.0, float(clip["end_sec"]) - start_s)
+            clip_wav = os.path.join(JOB_DIR, f"clip_{idx}.wav")
+            try:
+                _extract_audio_wav(source_path, clip_wav, start_sec=start_s, duration_sec=clip_dur)
+                segments, _ = model.transcribe(
+                    clip_wav,
+                    word_timestamps=True,
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 400},
+                    beam_size=1,
+                    condition_on_previous_text=False,
+                )
+                clip_words = _segments_to_words(segments, offset_sec=start_s)
+                if not clip_words:
+                    clip_words = [
+                        w
+                        for w in fallback_words
+                        if w["end"] >= start_s and w["start"] <= clip["end_sec"]
+                    ]
+                words_by_clip[idx] = clip_words
+            finally:
+                if os.path.exists(clip_wav):
+                    os.remove(clip_wav)
+    finally:
+        del model
+        gc.collect()
+
+    return words_by_clip
 
 
 def _group_words_for_prompt(words: List[Dict[str, Any]]) -> str:
@@ -716,13 +941,13 @@ def _render_single_clip(
 
 
 def _render_shorts_and_zip(
-    source_path: str, words: List[Dict[str, Any]], hooks: List[Dict[str, Any]]
+    source_path: str, words_by_clip: Dict[int, List[Dict[str, Any]]], hooks: List[Dict[str, Any]]
 ) -> str:
     _update_state(stage="rendering_shorts", message=f"Rendering {len(hooks)} vertical 1080x1920 Shorts...")
     workers = min(2, max(1, len(hooks)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [
-            pool.submit(_render_single_clip, source_path, words, clip)
+            pool.submit(_render_single_clip, source_path, words_by_clip.get(clip["index"], []), clip)
             for clip in hooks
         ]
         rendered_paths = [f.result() for f in futures]
@@ -744,13 +969,14 @@ def _run_pipeline() -> None:
         # Preload faster-whisper 'base' in background while downloading video
         _start_whisper_preload()
 
+        vtt_path: Optional[str] = None
         if INPUT_MODE == "youtube":
             canonical_url = _validate_youtube_url(YOUTUBE_URL)
             if WAIT_FOR_COOKIES and not YT_COOKIES_GZ_B64 and not YT_COOKIES_B64:
                 _update_state(stage="downloading_video", message="Syncing session cookies...")
                 cookies_ready_event.wait(timeout=15)
             cookies_file = _decode_cookies()
-            source_path, duration = _fetch_youtube_video(canonical_url, cookies_file)
+            source_path, duration, vtt_path = _fetch_youtube_video(canonical_url, cookies_file)
         else:
             upload_ready_event.wait(timeout=300)
             source_path = os.path.join(JOB_DIR, "input.mp4")
@@ -761,13 +987,45 @@ def _run_pipeline() -> None:
                 raise ValueError("Please upload a video 30 minutes or shorter.")
             _update_state(duration_sec=duration)
 
-        words, word_count = _transcribe_with_faster_whisper(source_path)
-        _update_state(word_count=word_count)
-        if word_count < MIN_SPEECH_WORDS:
-            raise ValueError("No speech detected to generate Shorts.")
+        # Two-stage transcription strategy eliminates full-video word_timestamps bottleneck
+        words_by_clip: Dict[int, List[Dict[str, Any]]] = {}
 
-        hooks, in_tokens, out_tokens, bedrock_fallback_reason = _select_viral_hooks(words, duration)
-        _render_shorts_and_zip(source_path, words, hooks)
+        if duration <= SHORT_SINGLE_PASS_LIMIT_SEC:
+            words = _transcribe_single_pass_short(source_path)
+            word_count = len(words)
+            _update_state(word_count=word_count)
+            if word_count < MIN_SPEECH_WORDS:
+                raise ValueError("No speech detected to generate Shorts.")
+            hooks, in_tokens, out_tokens, bedrock_fallback_reason = _select_viral_hooks(words, duration)
+            for clip in hooks:
+                words_by_clip[clip["index"]] = words
+        else:
+            # Stage 1: Instant VTT parsing if available, else fast 'tiny' discovery scan
+            discovery_words: List[Dict[str, Any]] = []
+            if vtt_path:
+                _update_state(stage="transcribing", message="Reading YouTube subtitles for instant highlight discovery...")
+                discovery_words = _parse_vtt_words(vtt_path)
+                try:
+                    os.remove(vtt_path)
+                except OSError:
+                    pass
+
+            if len(discovery_words) < MIN_SPEECH_WORDS:
+                discovery_words = _discover_hooks_fast_tiny(source_path, duration)
+
+            word_count = len(discovery_words)
+            _update_state(word_count=word_count)
+            if word_count < MIN_SPEECH_WORDS:
+                raise ValueError("No speech detected to generate Shorts.")
+
+            hooks, in_tokens, out_tokens, bedrock_fallback_reason = _select_viral_hooks(
+                discovery_words, duration
+            )
+
+            # Stage 2: Extract ONLY the selected 30-59s clips and run 'base' word-level sync
+            words_by_clip = _transcribe_selected_clips(source_path, hooks, discovery_words)
+
+        _render_shorts_and_zip(source_path, words_by_clip, hooks)
 
         elapsed_sec = round(time.monotonic() - JOB_START_TS, 2)
         fargate_usd = round(elapsed_sec * FARGATE_PER_SEC_USD, 6)

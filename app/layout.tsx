@@ -4,7 +4,7 @@ import './globals.css';
 
 const plusJakarta = Plus_Jakarta_Sans({
   subsets: ['latin'],
-  weight: ['500', '600', '700'],
+  weight: ['400', '500', '600', '700'],
   variable: '--font-display',
   display: 'swap',
 });
@@ -26,11 +26,11 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: 'ClipForge — Turn long form videos into viral shorts',
   description:
-    'Live-only YouTube Shorts generator running Next.js on Render and ARM64 AWS Fargate with faster-whisper, Amazon Bedrock Nova Lite, and FFmpeg.',
+    'Turn long-form YouTube videos and recordings into captioned vertical shorts automatically.',
   openGraph: {
     title: 'ClipForge — Turn long form videos into viral shorts',
     description:
-      'Live-only YouTube Shorts generator running Next.js on Render and ARM64 AWS Fargate with faster-whisper, Amazon Bedrock Nova Lite, and FFmpeg.',
+      'Turn long-form YouTube videos and recordings into captioned vertical shorts automatically.',
   },
 };
 
@@ -42,9 +42,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${plusJakarta.variable} ${dmSans.variable} ${jetbrainsMono.variable} dark`}
+      className={`${plusJakarta.variable} ${dmSans.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="min-h-screen bg-black text-white antialiased selection:bg-[#9EFF00]/25 selection:text-white">
+      <body className="min-h-screen bg-[#8E9B63] text-[#141A12] antialiased selection:bg-[#141A12]/15 selection:text-[#141A12]">
         {children}
       </body>
     </html>

@@ -10,79 +10,76 @@ import {
   Coins,
   Download,
   FileVideo,
-  Gift,
   Link2,
   Loader2,
   Menu,
   Plus,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import type { AdminHealthResponse, LiveJobStatus } from '@/src/shared/types';
+import { WhyChooseUsWheel } from '@/src/components/WhyChooseUsWheel';
+import { BrandCollageSection } from '@/src/components/BrandCollageSection';
+import { RevealFooter } from '@/src/components/RevealFooter';
 
 const SLIDE_DURATION_MS = 5000;
 const CREDITS_STORAGE_KEY = 'clipthat_credits_v1';
-const BONUS_CLAIMED_KEY = 'clipthat_bonus_claimed_v1';
 
-interface HeroSlide {
+interface ExplanatorySlide {
   id: string;
   step: string;
   title: string;
   description: string;
-  src: string;
-  alt: string;
 }
 
-const HERO_SLIDES: HeroSlide[] = [
+const HERO_SLIDES: ExplanatorySlide[] = [
   {
     id: 'paste-link',
     step: '01',
     title: 'Paste any YouTube link',
     description:
       'Drop a public YouTube link or upload an MP4/MOV up to 30 minutes. Zero sign-up friction and zero history saved.',
-    src: '/assets/aistudio/file_00000000f5d082088aab8523fcb908e3_f05040d7.png',
-    alt: 'Paste a YouTube link into ClipThat',
   },
   {
     id: 'long-to-shorts',
     step: '02',
     title: 'One long video into viral Shorts',
     description:
-      'Ephemeral ARM64 AWS Fargate workers isolate up to five 30–59 second vertical 9:16 moments tailored for retention.',
-    src: '/assets/aistudio/file_00000000c0c8820881825ee7474c63a5_4f6bd5e6.png',
-    alt: 'Convert one long video into multiple viral Shorts',
+      'Automatically discover standout highlights and isolate up to five 30–59 second vertical 9:16 moments tailored for retention.',
   },
   {
     id: 'auto-captions',
     step: '03',
     title: 'Auto-burned dynamic captions',
     description:
-      'Local faster-whisper timestamps burn crisp word-synced subtitles via FFmpeg before wiping temporary files.',
-    src: '/assets/aistudio/file_000000001d5c8208856841eb28243790_a2695f9d.png',
-    alt: 'Automatic vertical captions burned onto Shorts',
+      'Generate crisp word-synced subtitles burned directly onto every vertical short clip ready to post anywhere.',
   },
 ];
 
 const PIPELINE_STEPS = [
-  { id: 'ecs_provisioning', label: 'Provisioning Worker' },
+  { id: 'ecs_provisioning', label: 'Preparing Workspace' },
   { id: 'downloading_video', label: 'Fetching Video' },
-  { id: 'transcribing', label: 'Whisper Speech' },
-  { id: 'selecting_hooks', label: 'Viral Hooks' },
-  { id: 'rendering_shorts', label: '9:16 Captions' },
+  { id: 'selecting_hooks', label: 'Finding Highlights' },
+  { id: 'transcribing', label: 'Caption Sync' },
+  { id: 'rendering_shorts', label: 'Creating Shorts' },
   { id: 'ready', label: 'Ready' },
 ];
 
 function getStepIndex(stage: string): number {
   if (stage === 'ecs_provisioning' || stage === 'booting_worker' || stage === 'initializing') return 0;
-  if (stage === 'checking_duration' || stage === 'downloading_video' || stage === 'uploading_to_worker' || stage === 'uploaded') {
+  if (
+    stage === 'checking_duration' ||
+    stage === 'downloading_video' ||
+    stage === 'uploading_to_worker' ||
+    stage === 'uploaded'
+  ) {
     return 1;
   }
-  if (stage === 'transcribing') return 2;
-  if (stage === 'selecting_hooks') return 3;
+  if (stage === 'selecting_hooks') return 2;
+  if (stage === 'transcribing') return 3;
   if (stage === 'rendering_shorts') return 4;
   if (stage === 'ready') return 5;
   return 0;
@@ -94,7 +91,9 @@ function formatSec(totalSec: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-async function parseApiResponse<T>(res: Response): Promise<{ ok: boolean; status: number; data: T | null; errorDetail: string }> {
+async function parseApiResponse<T>(
+  res: Response
+): Promise<{ ok: boolean; status: number; data: T | null; errorDetail: string }> {
   const rawText = await res.text();
   let parsed: Record<string, unknown> | null = null;
   try {
@@ -116,10 +115,10 @@ async function parseApiResponse<T>(res: Response): Promise<{ ok: boolean; status
 export default function ClipThatHomePage() {
   const [activeView, setActiveView] = useState<'generator' | 'limits'>('generator');
   const [menuOpen, setMenuOpen] = useState(false);
-  const [creditsModalOpen, setCreditsModalOpen] = useState(false);
+  const [footerHeight, setFooterHeight] = useState(320);
 
-  const [credits, setCredits] = useState<number>(15);
-  const [bonusClaimed, setBonusClaimed] = useState<boolean>(false);
+  // Clean zero default for new users — no automatic starter bonus
+  const [credits, setCredits] = useState<number>(0);
 
   const [inputMode, setInputMode] = useState<'youtube' | 'upload'>('youtube');
   const [youtubeUrl, setYoutubeUrl] = useState('');
@@ -140,14 +139,13 @@ export default function ClipThatHomePage() {
   const [slideRemainingSec, setSlideRemainingSec] = useState(5);
   const slideElapsedRef = useRef(0);
 
-  // Hydrate credits from localStorage safely
+  // Hydrate existing credit accounting without granting automatic starter credits
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(CREDITS_STORAGE_KEY);
       if (saved !== null && !Number.isNaN(Number(saved))) {
         setCredits(Math.max(0, Number(saved)));
       }
-      setBonusClaimed(window.localStorage.getItem(BONUS_CLAIMED_KEY) === '1');
     } catch {
       // Ignore storage failures
     }
@@ -163,7 +161,7 @@ export default function ClipThatHomePage() {
     }
   }, []);
 
-  // Auto-sliding showcase synced with visible countdown & white progress bars
+  // Auto-advancing explanatory slides below video demonstration
   useEffect(() => {
     if (carouselPaused) return;
     const tickMs = 100;
@@ -211,7 +209,7 @@ export default function ClipThatHomePage() {
     }
   }, [activeView, loadAdminHealth]);
 
-  // Poll active Fargate job status every 2.5 seconds
+  // Poll active job status every 1s
   useEffect(() => {
     if (!jobId) return;
     let cancelled = false;
@@ -222,7 +220,7 @@ export default function ClipThatHomePage() {
         const parsed = await parseApiResponse<LiveJobStatus>(res);
         if (cancelled) return;
         if (!parsed.ok || !parsed.data) {
-          setErrorPopup(parsed.errorDetail || 'Unable to poll job status.');
+          setErrorPopup(parsed.errorDetail || 'Unable to check job status.');
           setJobId(null);
           return;
         }
@@ -234,9 +232,7 @@ export default function ClipThatHomePage() {
           setJobId(null);
         }
       } catch {
-        if (!cancelled) {
-          // Keep polling quietly on single transient browser hiccup
-        }
+        // Keep polling on transient network hiccup
       }
     };
 
@@ -251,11 +247,6 @@ export default function ClipThatHomePage() {
   const handleStartJob = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isSubmitting) return;
-
-    if (credits <= 0) {
-      setCreditsModalOpen(true);
-      return;
-    }
 
     if (inputMode === 'youtube' && !youtubeUrl.trim()) {
       setErrorPopup('Paste a valid YouTube link first.');
@@ -290,11 +281,13 @@ export default function ClipThatHomePage() {
 
       const parsed = await parseApiResponse<{ job_id: string; stage: string; message: string }>(res);
       if (!parsed.ok || !parsed.data) {
-        setErrorPopup(parsed.errorDetail || 'Failed to start Fargate job.');
+        setErrorPopup(parsed.errorDetail || 'Failed to start job.');
         return;
       }
 
-      updateCredits(credits - 1);
+      if (credits > 0) {
+        updateCredits(credits - 1);
+      }
       setJobId(parsed.data.job_id);
       setJobStatus({
         job_id: parsed.data.job_id,
@@ -324,642 +317,623 @@ export default function ClipThatHomePage() {
     }
   };
 
-  const handleClaimFreeCredits = () => {
-    if (bonusClaimed) return;
-    updateCredits(credits + 10);
-    setBonusClaimed(true);
-    try {
-      window.localStorage.setItem(BONUS_CLAIMED_KEY, '1');
-    } catch {
-      // Ignore storage failures
-    }
-    setCreditsModalOpen(false);
-  };
+  const handleFooterNavigate = useCallback((view: 'generator' | 'limits', sectionId?: string) => {
+    setActiveView(view);
+    setMenuOpen(false);
+    window.setTimeout(() => {
+      if (sectionId) {
+        document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }, 60);
+  }, []);
 
   const currentSlide = HERO_SLIDES[activeSlide];
   const currentStepIdx = jobStatus ? getStepIndex(jobStatus.stage) : 0;
 
   return (
-    <div className="relative min-h-screen bg-black text-white overflow-x-hidden">
-      {/* Vello-inspired Black Monochrome Aurora Top Gradient */}
+    <div className="relative min-h-screen">
+      {/* Main Website Content Layer — Slides upward smoothly over fixed Reveal Footer */}
       <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 h-[560px] overflow-hidden z-0"
+        style={{ marginBottom: `${footerHeight}px` }}
+        className="sandy-canvas-base relative z-10 overflow-x-clip rounded-b-[32px] md:rounded-b-[44px] shadow-[0_28px_72px_rgba(16,32,64,0.34)]"
       >
-        <div
-          className="aurora-layer-left absolute -top-44 left-1/2 -translate-x-[68%] w-[920px] h-[520px] rounded-full blur-[95px]"
-          style={{
-            background:
-              'radial-gradient(ellipse at 50% 45%, rgba(255,255,255,0.14) 0%, rgba(180,180,196,0.06) 42%, rgba(0,0,0,0) 74%)',
-          }}
-        />
-        <div
-          className="aurora-layer-right absolute -top-36 left-1/2 -translate-x-[22%] w-[860px] h-[480px] rounded-full blur-[110px]"
-          style={{
-            background:
-              'radial-gradient(ellipse at 50% 40%, rgba(226,226,238,0.12) 0%, rgba(110,110,128,0.05) 45%, rgba(0,0,0,0) 75%)',
-          }}
-        />
-        <div
-          className="aurora-layer-sheen absolute inset-x-0 top-0 h-[380px]"
-          style={{
-            background:
-              'linear-gradient(180deg, rgba(255,255,255,0.055) 0%, rgba(25,25,30,0.35) 38%, rgba(0,0,0,0) 100%)',
-          }}
-        />
-        <div
-          className="absolute inset-x-0 bottom-0 h-44"
-          style={{
-            background: 'linear-gradient(180deg, rgba(0,0,0,0) 0%, #000000 100%)',
-          }}
-        />
-      </div>
+        {/* Continuous Slowly Evolving Sandy Yellow -> Warm Beige -> Muted Green Layers */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden z-0">
+          {/* Upper Hero Atmospheric Luminance Balance so Accent Gold & Crisp White Headline Pop Cleanly */}
+          <div
+            className="absolute inset-x-0 top-0 h-[860px]"
+            style={{
+              background:
+                'radial-gradient(ellipse 90% 60% at 50% 24%, rgba(36, 48, 28, 0.34) 0%, rgba(56, 72, 42, 0.14) 52%, transparent 80%)',
+            }}
+          />
+          <div
+            className="sandy-orb-a absolute -top-36 -left-32 w-[900px] h-[900px] rounded-full blur-[130px]"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(235, 217, 134, 0.72) 0%, rgba(215, 206, 155, 0.35) 52%, transparent 75%)',
+            }}
+          />
+          <div
+            className="sandy-orb-b absolute top-[26%] -right-40 w-[960px] h-[960px] rounded-full blur-[140px]"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(84, 122, 68, 0.65) 0%, rgba(126, 154, 96, 0.34) 55%, transparent 78%)',
+            }}
+          />
+          <div
+            className="sandy-orb-a absolute top-[62%] -left-24 w-[880px] h-[880px] rounded-full blur-[135px]"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(218, 206, 158, 0.62) 0%, rgba(154, 174, 114, 0.34) 54%, transparent 78%)',
+            }}
+          />
+          <div
+            className="sandy-orb-b absolute bottom-0 right-[-10%] w-[820px] h-[720px] rounded-full blur-[120px]"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(232, 215, 136, 0.68) 0%, rgba(186, 189, 132, 0.25) 60%, transparent 80%)',
+            }}
+          />
+          {/* Continuous Tactile Grain Overlay */}
+          <div className="grain-texture absolute inset-0 opacity-45 mix-blend-overlay" />
+        </div>
 
-      {/* August-style Centered Pill Navbar */}
-      <header className="sticky top-4 z-40 px-4 pt-1">
-        <div className="mx-auto max-w-[780px]">
-          <nav
-            aria-label="Primary Navigation"
-            className="h-14 rounded-full bg-[#131317]/82 backdrop-blur-2xl border border-white/14 px-4 sm:px-6 flex items-center justify-between gap-4 shadow-[0_14px_45px_rgba(0,0,0,0.72)]"
-          >
-            {/* Brand: Dual-layer ClipThat Logo PNG (Colorful icon + White wordmark) */}
-            <button
-              type="button"
-              onClick={() => {
-                setActiveView('generator');
-                setMenuOpen(false);
-              }}
-              aria-label="ClipThat Home"
-              className="relative h-8 w-[124px] sm:w-[138px] overflow-hidden shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-md"
+        {/* Frosted Translucent Glass Navbar */}
+        <header className="sticky top-4 z-40 px-4 pt-1">
+          <div className="mx-auto max-w-[820px]">
+            <nav
+              aria-label="Primary Navigation"
+              className="h-16 rounded-full bg-[#FAF6EA]/58 backdrop-blur-2xl border border-[#141A12]/12 px-5 sm:px-6 flex items-center justify-between gap-4 shadow-[0_12px_36px_rgba(22,30,18,0.1)]"
             >
-              <span className="block relative h-full w-[173%] -left-[37%] pointer-events-none select-none">
-                <img
-                  src="/assets/aistudio/file_00000000a3f8821183ff922eeeb988f6_39daa8c4.png"
-                  alt="ClipThat"
-                  referrerPolicy="no-referrer"
-                  style={{ clipPath: 'inset(0 65.5% 0 0)' }}
-                  className="absolute inset-0 h-full w-full object-contain"
-                />
-                <img
-                  src="/assets/aistudio/file_00000000a3f8821183ff922eeeb988f6_39daa8c4.png"
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  style={{
-                    clipPath: 'inset(0 0 0 34.5%)',
-                    filter: 'brightness(0) invert(1)',
-                  }}
-                  className="absolute inset-0 h-full w-full object-contain"
-                />
-              </span>
-            </button>
-
-            {/* Right controls: Neon Credits Pill + Plus button + Menu trigger */}
-            <div className="flex items-center gap-2.5 shrink-0">
-              <div className="flex items-center rounded-full border border-[#9EFF00]/40 bg-[#9EFF00]/10 pl-3 pr-1 py-1 gap-2 shadow-[0_0_24px_rgba(158,255,0,0.16)]">
-                <Coins className="w-3.5 h-3.5 text-[#B8FF3B] shrink-0" aria-hidden="true" />
-                <span className="font-mono text-xs font-semibold tabular-nums text-[#C8FF66] whitespace-nowrap">
-                  {credits}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCreditsModalOpen(true)}
-                  title="Get credits"
-                  aria-label="Get credits"
-                  className="h-6 w-6 rounded-full bg-[#9EFF00] text-black hover:bg-[#b8ff42] transition-colors flex items-center justify-center shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9EFF00]"
-                >
-                  <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                </button>
-              </div>
-
+              {/* Untouched Original ClipThat PNG Logo */}
               <button
                 type="button"
-                onClick={() => setMenuOpen((o) => !o)}
-                aria-expanded={menuOpen}
-                aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-                className="h-10 w-10 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                onClick={() => handleFooterNavigate('generator')}
+                aria-label="ClipThat Home"
+                className="flex items-center py-1.5 pl-0.5 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#141A12]/30 rounded-lg"
               >
-                {menuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+                <img
+                  src="/assets/clipthat-logo.png"
+                  alt="ClipThat"
+                  className="h-8 sm:h-9 w-auto object-contain block"
+                />
               </button>
-            </div>
-          </nav>
 
-          {/* Dropdown Navigation Drawer */}
-          <AnimatePresence>
-            {menuOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: -8, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -8, scale: 0.98 }}
-                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                className="mt-2 rounded-2xl bg-[#131317]/95 backdrop-blur-2xl border border-white/14 p-2 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
-              >
-                <div className="flex flex-col gap-1">
+              {/* Right Controls: Clean Credits Balance (zero neon glow) + Plus + Menu */}
+              <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex items-center rounded-full border border-[#141A12]/14 bg-white/55 pl-3.5 pr-1.5 py-1.5 gap-2">
+                  <Coins className="w-4 h-4 text-[#141A12] shrink-0" aria-hidden="true" />
+                  <span className="font-mono text-xs font-semibold tabular-nums text-[#141A12] whitespace-nowrap">
+                    {credits}
+                  </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      setActiveView('generator');
-                      setMenuOpen(false);
-                    }}
-                    className={`w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium transition-colors flex items-center justify-between cursor-pointer ${
-                      activeView === 'generator'
-                        ? 'bg-white/10 text-white'
-                        : 'text-white/75 hover:text-white hover:bg-white/[0.05]'
-                    }`}
+                    aria-label="Credits"
+                    className="h-7 w-7 rounded-full bg-[#141A12] text-white hover:bg-[#2a3326] transition-colors flex items-center justify-center shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#141A12]/40"
                   >
-                    <span>Live Shorts Generator</span>
-                    {activeView === 'generator' && <Check className="w-4 h-4 text-[#B8FF3B]" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveView('limits');
-                      setMenuOpen(false);
-                    }}
-                    className={`w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium transition-colors flex items-center justify-between cursor-pointer ${
-                      activeView === 'limits'
-                        ? 'bg-white/10 text-white'
-                        : 'text-white/75 hover:text-white hover:bg-white/[0.05]'
-                    }`}
-                  >
-                    <span>System Limits & AWS Cost Audit</span>
-                    {activeView === 'limits' && <Check className="w-4 h-4 text-[#B8FF3B]" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreditsModalOpen(true);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-[#C8FF66] hover:bg-[#9EFF00]/10 transition-colors flex items-center justify-between cursor-pointer"
-                  >
-                    <span>Get Free Credits</span>
-                    <Gift className="w-4 h-4" />
+                    <Plus className="w-3.5 h-3.5 stroke-[2.2]" />
                   </button>
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </header>
 
-      <main className="relative z-10 mx-auto max-w-[1040px] px-4 sm:px-6 pt-12 sm:pt-16 pb-20">
-        {activeView === 'generator' ? (
-          <div className="flex flex-col items-center">
-            {/* Floating Capsule Above Headline (Vello MCP Pill Style) */}
-            <button
-              type="button"
-              onClick={() => setCreditsModalOpen(true)}
-              className="group mb-6 inline-flex items-center gap-2 rounded-full border border-white/14 bg-white/[0.06] px-4 py-1.5 text-xs font-medium text-white/90 backdrop-blur-md transition-colors hover:bg-white/[0.12] hover:border-white/25 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#B8FF3B] shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">Get free credits</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen((o) => !o)}
+                  aria-expanded={menuOpen}
+                  aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                  className="h-10 w-10 rounded-full flex items-center justify-center text-[#141A12] hover:bg-black/[0.06] transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#141A12]/30"
+                >
+                  {menuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+                </button>
+              </div>
+            </nav>
 
-            {/* Exact Two-Line Hero Headline */}
-            <h1 className="font-display text-center font-semibold tracking-[-0.03em] leading-[1.07] text-white text-[clamp(2.25rem,5.4vw,4.15rem)] text-balance max-w-3xl">
-              <span className="block">Turn long form videos</span>
-              <span className="block">into viral shorts</span>
-            </h1>
+            {/* Dropdown Navigation Menu */}
+            <AnimatePresence>
+              {menuOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: -8, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                  className="mt-2.5 rounded-2xl bg-[#FAF6EA]/90 backdrop-blur-2xl border border-[#141A12]/12 p-2 shadow-[0_24px_60px_rgba(20,28,16,0.16)]"
+                >
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleFooterNavigate('generator')}
+                      className={`w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium transition-colors flex items-center justify-between cursor-pointer ${
+                        activeView === 'generator'
+                          ? 'bg-[#141A12] text-white'
+                          : 'text-[#141A12]/80 hover:text-[#141A12] hover:bg-black/[0.05]'
+                      }`}
+                    >
+                      <span>Live Shorts Generator</span>
+                      {activeView === 'generator' && <Check className="w-4 h-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleFooterNavigate('generator', 'why-choose-us')}
+                      className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-[#141A12]/80 hover:text-[#141A12] hover:bg-black/[0.05] transition-colors cursor-pointer"
+                    >
+                      Why Choose Us
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleFooterNavigate('generator', 'showcase')}
+                      className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-[#141A12]/80 hover:text-[#141A12] hover:bg-black/[0.05] transition-colors cursor-pointer"
+                    >
+                      Creator Showcase
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleFooterNavigate('limits')}
+                      className={`w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium transition-colors flex items-center justify-between cursor-pointer ${
+                        activeView === 'limits'
+                          ? 'bg-[#141A12] text-white'
+                          : 'text-[#141A12]/80 hover:text-[#141A12] hover:bg-black/[0.05]'
+                      }`}
+                    >
+                      <span>System Limits & Status</span>
+                      {activeView === 'limits' && <Check className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </header>
 
-            <p className="mt-4 max-w-xl text-center text-sm sm:text-base text-white/65 leading-relaxed">
-              Live ARM64 processing with word-level captions and automatic deletion after download.
-            </p>
+        <main className="relative z-10 pt-12 sm:pt-16">
+          {activeView === 'generator' ? (
+            <>
+              {/* Hero Section (Optimism Typography Hierarchy) */}
+              <section className="mx-auto max-w-[1040px] px-4 sm:px-6 flex flex-col items-center">
+                {/* Get Free Credits Pill — Consistent Coins Icon, No Popup */}
+                <button
+                  type="button"
+                  className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/25 bg-[#151A13]/82 px-4 py-1.5 text-xs font-medium text-white backdrop-blur-md transition-colors hover:bg-[#151A13] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                >
+                  <Coins className="w-3.5 h-3.5 text-white shrink-0" aria-hidden="true" />
+                  <span className="whitespace-nowrap">Get free credits</span>
+                </button>
 
-            {/* Gemini / AI Studio Style Input Composer */}
-            <form
-              onSubmit={handleStartJob}
-              className="mt-8 w-full max-w-[680px] rounded-[26px] bg-[#141418]/95 border border-white/14 focus-within:border-white/30 shadow-[0_24px_80px_rgba(0,0,0,0.8)] transition-colors"
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".mp4,.mov,video/mp4,video/quicktime"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0] || null;
-                  if (file) {
-                    setSelectedFile(file);
-                    setInputMode('upload');
-                  }
-                }}
-              />
+                {/* Two-Line Hero Headline: Line 1 Accent + Line 2 Pure White */}
+                <h1 className="font-display text-center font-medium tracking-[-0.028em] leading-[1.07] text-[clamp(2.35rem,5.4vw,4.35rem)] text-balance max-w-4xl drop-shadow-[0_2px_18px_rgba(20,28,16,0.16)]">
+                  <span className="block text-[#FAF0B8]">Turn long form videos</span>
+                  <span className="block text-white">into viral shorts</span>
+                </h1>
 
-              <div className="px-5 pt-4 pb-2">
-                {inputMode === 'youtube' ? (
+                <p className="mt-4 max-w-xl text-center text-sm sm:text-base text-white/92 leading-relaxed font-normal drop-shadow-[0_1px_10px_rgba(20,28,16,0.18)]">
+                  Automatically find interesting moments, generate vertical short clips, and add synchronized captions effortlessly.
+                </p>
+
+                {/* YouTube Link / MP4 Upload Input Composer (Preserved Functionality) */}
+                <form
+                  onSubmit={handleStartJob}
+                  className="mt-8 w-full max-w-[680px] rounded-[26px] bg-[#151814]/92 backdrop-blur-xl border border-white/15 focus-within:border-white/35 shadow-[0_24px_70px_rgba(18,26,16,0.28)] transition-colors text-white"
+                >
                   <input
-                    type="url"
-                    value={youtubeUrl}
-                    onChange={(e) => setYoutubeUrl(e.target.value)}
-                    placeholder="Paste a YouTube link"
-                    aria-label="Paste a YouTube link"
-                    className="w-full bg-transparent text-base sm:text-[17px] text-white placeholder:text-white/40 focus:outline-none py-1.5"
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".mp4,.mov,video/mp4,video/quicktime"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null;
+                      if (file) {
+                        setSelectedFile(file);
+                        setInputMode('upload');
+                      }
+                    }}
                   />
-                ) : (
-                  <div className="flex items-center justify-between gap-3 py-1.5">
-                    {selectedFile ? (
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="h-9 w-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
-                          <FileVideo className="w-4 h-4 text-white" />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-white truncate">
-                            {selectedFile.name}
-                          </p>
-                          <p className="text-xs font-mono text-white/50 tabular-nums">
-                            {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB
-                          </p>
-                        </div>
-                      </div>
+
+                  <div className="px-5 pt-4 pb-2">
+                    {inputMode === 'youtube' ? (
+                      <input
+                        type="url"
+                        value={youtubeUrl}
+                        onChange={(e) => setYoutubeUrl(e.target.value)}
+                        placeholder="Paste a YouTube link"
+                        aria-label="Paste a YouTube link"
+                        className="w-full bg-transparent text-base sm:text-[17px] text-white placeholder:text-white/45 focus:outline-none py-1.5"
+                      />
                     ) : (
+                      <div className="flex items-center justify-between gap-3 py-1.5">
+                        {selectedFile ? (
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="h-9 w-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
+                              <FileVideo className="w-4 h-4 text-white" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-white truncate">
+                                {selectedFile.name}
+                              </p>
+                              <p className="text-xs font-mono text-white/55 tabular-nums">
+                                {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB
+                              </p>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="text-left text-base text-white/50 hover:text-white/80 transition-colors cursor-pointer"
+                          >
+                            Choose an .mp4 or .mov video (up to 30 min)...
+                          </button>
+                        )}
+
+                        {selectedFile && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedFile(null);
+                              if (fileInputRef.current) fileInputRef.current.value = '';
+                            }}
+                            aria-label="Remove selected file"
+                            className="h-8 w-8 rounded-full hover:bg-white/10 flex items-center justify-center text-white/60 hover:text-white shrink-0 cursor-pointer"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="px-4 pb-3.5 pt-2 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="text-left text-base text-white/45 hover:text-white/75 transition-colors cursor-pointer"
+                        title="Upload MP4 or MOV video"
+                        aria-label="Upload MP4 or MOV video"
+                        className="h-10 w-10 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 flex items-center justify-center text-white/90 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                       >
-                        Choose an .mp4 or .mov video (up to 30 min)...
+                        <Plus className="w-4 h-4" />
                       </button>
-                    )}
 
-                    {selectedFile && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFile(null);
-                          if (fileInputRef.current) fileInputRef.current.value = '';
-                        }}
-                        aria-label="Remove selected file"
-                        className="h-8 w-8 rounded-full hover:bg-white/10 flex items-center justify-center text-white/60 hover:text-white shrink-0 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="px-4 pb-3.5 pt-2 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    title="Upload MP4 or MOV video"
-                    aria-label="Upload MP4 or MOV video"
-                    className="h-10 w-10 rounded-full bg-white/[0.06] hover:bg-white/[0.13] border border-white/10 flex items-center justify-center text-white/85 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-                  >
-                    <Plus className="w-4 h-4" />
-                  </button>
-
-                  <div className="inline-flex items-center rounded-full bg-white/[0.05] border border-white/10 p-1">
-                    <button
-                      type="button"
-                      onClick={() => setInputMode('youtube')}
-                      className={`px-3 py-1 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
-                        inputMode === 'youtube'
-                          ? 'bg-white text-black'
-                          : 'text-white/65 hover:text-white'
-                      }`}
-                    >
-                      <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>YouTube Link</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInputMode('upload')}
-                      className={`px-3 py-1 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
-                        inputMode === 'upload'
-                          ? 'bg-white text-black'
-                          : 'text-white/65 hover:text-white'
-                      }`}
-                    >
-                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Upload MP4</span>
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={
-                    isSubmitting ||
-                    (inputMode === 'youtube' ? !youtubeUrl.trim() : !selectedFile)
-                  }
-                  aria-label="Generate Viral Shorts"
-                  className="h-10 w-10 rounded-full bg-white text-black hover:bg-neutral-200 disabled:bg-white/12 disabled:text-white/35 transition-colors flex items-center justify-center shrink-0 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                >
-                  {isSubmitting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <ArrowUp className="w-4 h-4 stroke-[2.2]" />
-                  )}
-                </button>
-              </div>
-            </form>
-
-            {/* Live Pipeline Execution & Downloads */}
-            <AnimatePresence>
-              {jobStatus && (
-                <motion.section
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 8 }}
-                  className="mt-7 w-full max-w-[680px] rounded-[24px] bg-[#0e0e12] border border-white/12 p-5 sm:p-6"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-mono text-white/50 tabular-nums">
-                        Live Session · {jobStatus.job_id.slice(0, 8)}
-                        {typeof jobStatus.elapsed_sec === 'number' && jobStatus.elapsed_sec > 0
-                          ? ` · ${jobStatus.elapsed_sec.toFixed(1)}s`
-                          : ''}
-                      </p>
-                      <h2 className="mt-1 font-display text-lg font-semibold text-white">
-                        {jobStatus.stage === 'ready'
-                          ? 'Your Shorts are ready'
-                          : jobStatus.stage === 'wiped'
-                          ? 'Workspace wiped cleanly'
-                          : 'Generating vertical Shorts'}
-                      </h2>
+                      <div className="inline-flex items-center rounded-full bg-white/[0.07] border border-white/12 p-1">
+                        <button
+                          type="button"
+                          onClick={() => setInputMode('youtube')}
+                          className={`px-3 py-1 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                            inputMode === 'youtube'
+                              ? 'bg-white text-black'
+                              : 'text-white/75 hover:text-white'
+                          }`}
+                        >
+                          <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>YouTube Link</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInputMode('upload')}
+                          className={`px-3 py-1 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                            inputMode === 'upload'
+                              ? 'bg-white text-black'
+                              : 'text-white/75 hover:text-white'
+                          }`}
+                        >
+                          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Upload MP4</span>
+                        </button>
+                      </div>
                     </div>
 
-                    {typeof jobStatus.self_destruct_remaining_sec === 'number' &&
-                      jobStatus.stage === 'ready' && (
-                        <div className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] border border-white/12 px-3 py-1.5 text-xs font-mono tabular-nums text-white/85">
-                          <Clock className="w-3.5 h-3.5 text-[#B8FF3B]" />
-                          <span>Auto-delete in {formatSec(jobStatus.self_destruct_remaining_sec)}</span>
+                    <button
+                      type="submit"
+                      disabled={
+                        isSubmitting ||
+                        (inputMode === 'youtube' ? !youtubeUrl.trim() : !selectedFile)
+                      }
+                      aria-label="Generate Viral Shorts"
+                      className="h-10 w-10 rounded-full bg-white text-black hover:bg-neutral-200 disabled:bg-white/15 disabled:text-white/40 transition-colors flex items-center justify-center shrink-0 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      {isSubmitting ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ArrowUp className="w-4 h-4 stroke-[2.2]" />
+                      )}
+                    </button>
+                  </div>
+                </form>
+
+                {/* Live Pipeline Execution & Downloads */}
+                <AnimatePresence>
+                  {jobStatus && (
+                    <motion.section
+                      initial={{ opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: 8 }}
+                      className="mt-7 w-full max-w-[680px] rounded-[24px] bg-[#141712]/94 backdrop-blur-xl border border-white/15 p-5 sm:p-6 text-white shadow-[0_24px_70px_rgba(18,26,16,0.28)]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-mono text-white/55 tabular-nums">
+                            Session · {jobStatus.job_id.slice(0, 8)}
+                            {typeof jobStatus.elapsed_sec === 'number' && jobStatus.elapsed_sec > 0
+                              ? ` · ${jobStatus.elapsed_sec.toFixed(1)}s`
+                              : ''}
+                          </p>
+                          <h2 className="mt-1 font-display text-lg font-medium text-white">
+                            {jobStatus.stage === 'ready'
+                              ? 'Your Shorts are ready'
+                              : jobStatus.stage === 'wiped'
+                              ? 'Workspace wiped cleanly'
+                              : 'Creating your vertical Shorts'}
+                          </h2>
+                        </div>
+
+                        {typeof jobStatus.self_destruct_remaining_sec === 'number' &&
+                          jobStatus.stage === 'ready' && (
+                            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] border border-white/14 px-3 py-1.5 text-xs font-mono tabular-nums text-white/90">
+                              <Clock className="w-3.5 h-3.5 text-[#F6E9A4]" />
+                              <span>Auto-delete in {formatSec(jobStatus.self_destruct_remaining_sec)}</span>
+                            </div>
+                          )}
+                      </div>
+
+                      {jobStatus.stage !== 'wiped' && jobStatus.stage !== 'failed' && (
+                        <div className="mt-5 grid grid-cols-3 sm:grid-cols-6 gap-2">
+                          {PIPELINE_STEPS.map((st, idx) => {
+                            const completed = idx < currentStepIdx || jobStatus.stage === 'ready';
+                            const active = idx === currentStepIdx && jobStatus.stage !== 'ready';
+                            return (
+                              <div key={st.id} className="flex flex-col gap-1.5">
+                                <div
+                                  className={`h-1 rounded-full transition-colors ${
+                                    completed
+                                      ? 'bg-[#D9EC8C]'
+                                      : active
+                                      ? 'bg-white'
+                                      : 'bg-white/18'
+                                  }`}
+                                />
+                                <span
+                                  className={`text-[11px] leading-tight truncate ${
+                                    completed || active ? 'text-white/95' : 'text-white/45'
+                                  }`}
+                                >
+                                  {st.label}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
+
+                      <p className="mt-4 text-sm text-white/75">{jobStatus.message}</p>
+
+                      {jobStatus.stage === 'ready' &&
+                        jobStatus.clips &&
+                        jobStatus.clips.length > 0 && (
+                          <div className="mt-5 space-y-3">
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={handleDownloadZip}
+                                className="inline-flex items-center gap-2 rounded-full bg-white text-black px-5 py-2.5 text-sm font-semibold hover:bg-neutral-200 transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <Download className="w-4 h-4" />
+                                <span>Download All Shorts (.zip)</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleManualWipe}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-4 py-2.5 text-xs font-medium text-white/85 hover:bg-white/[0.12] transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Clear Now</span>
+                              </button>
+                            </div>
+
+                            <div className="divide-y divide-white/10 rounded-2xl border border-white/12 bg-black/40">
+                              {jobStatus.clips.map((clip) => (
+                                <div
+                                  key={clip.index}
+                                  className="flex items-center justify-between gap-4 px-4 py-3"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-medium text-white truncate">
+                                      {clip.index}. {clip.title}
+                                    </p>
+                                    <p className="mt-0.5 text-xs text-white/55 font-mono tabular-nums">
+                                      {formatSec(clip.start_sec)} – {formatSec(clip.end_sec)} ·{' '}
+                                      {Math.round(clip.duration_sec)}s · 1080×1920
+                                    </p>
+                                  </div>
+                                  <a
+                                    href={`/api/jobs/${jobStatus.job_id}/download/clip/${clip.index}`}
+                                    download={clip.filename}
+                                    className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.08] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white hover:text-black transition-colors shrink-0 whitespace-nowrap"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>MP4</span>
+                                  </a>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                    </motion.section>
+                  )}
+                </AnimatePresence>
+
+                {/* Video Demonstration Section (Replaces 3 Images, Preserves Native Video Aspect Ratio) */}
+                <section
+                  aria-label="Product demonstration video"
+                  onMouseEnter={() => setCarouselPaused(true)}
+                  onMouseLeave={() => setCarouselPaused(false)}
+                  className="mt-12 w-full max-w-[820px]"
+                >
+                  {/* Adaptive Video Frame — zero fixed height, zero cropping or stretching */}
+                  <div className="w-full overflow-hidden rounded-[24px] border border-[#141A12]/12 bg-black/5 shadow-[0_26px_70px_rgba(18,26,16,0.22)]">
+                    <video
+                      src="/assets/aistudio/VID_20261212103543_46f0cd16.mp4"
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      controls
+                      className="block w-full h-auto"
+                    />
                   </div>
 
-                  {/* Step Indicator Strip */}
-                  {jobStatus.stage !== 'wiped' && jobStatus.stage !== 'failed' && (
-                    <div className="mt-5 grid grid-cols-3 sm:grid-cols-6 gap-2">
-                      {PIPELINE_STEPS.map((st, idx) => {
-                        const completed = idx < currentStepIdx || jobStatus.stage === 'ready';
-                        const active = idx === currentStepIdx && jobStatus.stage !== 'ready';
+                  {/* Preserved Explanatory Slides Below Demonstration Video */}
+                  <div className="mt-5 px-1">
+                    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                      <div className="max-w-xl">
+                        <div className="flex items-center gap-2 text-xs font-mono text-[#141A12]/70 tabular-nums">
+                          <span>{currentSlide.step} / 03</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {carouselPaused
+                              ? 'Paused'
+                              : `Next slide in ${slideRemainingSec}s`}
+                          </span>
+                        </div>
+                        <h2 className="mt-1 font-display text-lg sm:text-xl font-medium text-[#141A12]">
+                          {currentSlide.title}
+                        </h2>
+                        <p className="mt-1 text-sm text-[#141A12]/80 leading-relaxed">
+                          {currentSlide.description}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* White Auto-Advancing Progress Lines Synced to Slide Duration */}
+                    <div
+                      className="mt-5 grid grid-cols-3 gap-3"
+                      role="tablist"
+                      aria-label="Showcase slides"
+                    >
+                      {HERO_SLIDES.map((slide, idx) => {
+                        const isActive = idx === activeSlide;
+                        const isDone = idx < activeSlide;
                         return (
-                          <div key={st.id} className="flex flex-col gap-1.5">
-                            <div
-                              className={`h-1 rounded-full transition-colors ${
-                                completed
-                                  ? 'bg-[#B8FF3B]'
-                                  : active
-                                  ? 'bg-white'
-                                  : 'bg-white/15'
-                              }`}
-                            />
-                            <span
-                              className={`text-[11px] leading-tight truncate ${
-                                completed || active ? 'text-white/90' : 'text-white/40'
-                              }`}
-                            >
-                              {st.label}
-                            </span>
-                          </div>
+                          <button
+                            key={slide.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            aria-label={`Show slide ${idx + 1}: ${slide.title}`}
+                            onClick={() => jumpToSlide(idx)}
+                            className="group py-2 text-left cursor-pointer focus-visible:outline-none"
+                          >
+                            <div className="relative h-[3px] w-full overflow-hidden rounded-full bg-white/35">
+                              {isActive ? (
+                                <div
+                                  key={`${slide.id}-${slideProgressKey}`}
+                                  style={{ animationDuration: `${SLIDE_DURATION_MS}ms` }}
+                                  className={`slide-progress-active h-full w-full bg-white ${
+                                    carouselPaused ? 'slide-progress-paused' : ''
+                                  }`}
+                                />
+                              ) : (
+                                <div
+                                  className={`h-full w-full transition-opacity ${
+                                    isDone
+                                      ? 'bg-white/75'
+                                      : 'bg-transparent group-hover:bg-white/45'
+                                  }`}
+                                />
+                              )}
+                            </div>
+                          </button>
                         );
                       })}
                     </div>
-                  )}
-
-                  <p className="mt-4 text-sm text-white/70">{jobStatus.message}</p>
-
-                  {/* Cost Audit Summary */}
-                  {jobStatus.cost_audit && (
-                    <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-white/55 tabular-nums border-t border-white/10 pt-3">
-                      <span>Runtime: {jobStatus.cost_audit.fargate_runtime_sec}s</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Cost: ${jobStatus.cost_audit.total_usd.toFixed(5)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {jobStatus.cost_audit.bedrock_model_id === 'local-fallback'
-                          ? 'Hooks: Local density engine'
-                          : 'Hooks: Bedrock Nova Lite'}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Clips & ZIP Download */}
-                  {jobStatus.stage === 'ready' && jobStatus.clips && jobStatus.clips.length > 0 && (
-                    <div className="mt-5 space-y-3">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={handleDownloadZip}
-                          className="inline-flex items-center gap-2 rounded-full bg-white text-black px-5 py-2.5 text-sm font-semibold hover:bg-neutral-200 transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          <Download className="w-4 h-4" />
-                          <span>Download All Shorts (.zip)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleManualWipe}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-white/14 bg-white/[0.04] px-4 py-2.5 text-xs font-medium text-white/80 hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Wipe Now</span>
-                        </button>
-                      </div>
-
-                      <div className="divide-y divide-white/10 rounded-2xl border border-white/10 bg-black/50">
-                        {jobStatus.clips.map((clip) => (
-                          <div
-                            key={clip.index}
-                            className="flex items-center justify-between gap-4 px-4 py-3"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium text-white truncate">
-                                {clip.index}. {clip.title}
-                              </p>
-                              <p className="mt-0.5 text-xs text-white/50 font-mono tabular-nums">
-                                {formatSec(clip.start_sec)} – {formatSec(clip.end_sec)} ·{' '}
-                                {Math.round(clip.duration_sec)}s · 1080×1920
-                              </p>
-                            </div>
-                            <a
-                              href={`/api/jobs/${jobStatus.job_id}/download/clip/${clip.index}`}
-                              download={clip.filename}
-                              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white hover:text-black transition-colors shrink-0 whitespace-nowrap"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>MP4</span>
-                            </a>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </motion.section>
-              )}
-            </AnimatePresence>
-
-            {/* Vello-Inspired Auto-Sliding 3-Image Showcase */}
-            <section
-              aria-label="How ClipThat works"
-              onMouseEnter={() => setCarouselPaused(true)}
-              onMouseLeave={() => setCarouselPaused(false)}
-              className="mt-12 w-full max-w-[820px]"
-            >
-              <div className="relative aspect-[16/10] w-full overflow-hidden rounded-[24px] border border-white/12 bg-[#0b0b0f] shadow-[0_28px_90px_rgba(0,0,0,0.85)]">
-                <AnimatePresence mode="wait">
-                  <motion.div
-                    key={currentSlide.id}
-                    initial={{ opacity: 0, x: 18 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -18 }}
-                    transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
-                    className="absolute inset-0"
-                  >
-                    <img
-                      src={currentSlide.src}
-                      alt={currentSlide.alt}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
-                  </motion.div>
-                </AnimatePresence>
-              </div>
-
-              {/* Below-Image Text + Next-Slide Countdown + 3 White Line Progress Indicators */}
-              <div className="mt-5 px-1">
-                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-                  <div className="max-w-xl">
-                    <div className="flex items-center gap-2 text-xs font-mono text-white/50 tabular-nums">
-                      <span>{currentSlide.step} / 03</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {carouselPaused
-                          ? 'Paused'
-                          : `Next slide in ${slideRemainingSec}s`}
-                      </span>
-                    </div>
-                    <h2 className="mt-1 font-display text-lg sm:text-xl font-semibold text-white">
-                      {currentSlide.title}
-                    </h2>
-                    <p className="mt-1 text-sm text-white/60 leading-relaxed">
-                      {currentSlide.description}
-                    </p>
                   </div>
-                </div>
+                </section>
+              </section>
 
-                {/* White Auto-Advancing Progress Lines Synced to Slide Duration */}
-                <div
-                  className="mt-5 grid grid-cols-3 gap-3"
-                  role="tablist"
-                  aria-label="Showcase slides"
+              {/* Why Choose Us — Wheel-Style Staggered Horizontal Arc */}
+              <WhyChooseUsWheel />
+
+              {/* Visual Brand Collage Section — Inspired by Sense AI */}
+              <BrandCollageSection />
+            </>
+          ) : (
+            /* System Limits & Operational Status View */
+            <section className="mx-auto max-w-[780px] px-4 sm:px-6 pb-24 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-2xl sm:text-3xl font-medium tracking-[-0.025em] text-[#141A12]">
+                    System Limits & Status
+                  </h1>
+                  <p className="mt-1 text-sm text-[#141A12]/75">
+                    Live processing capacity, safety guards, and service health.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadAdminHealth}
+                  disabled={adminLoading}
+                  className="inline-flex items-center gap-2 rounded-full border border-[#141A12]/15 bg-white/60 px-4 py-2 text-xs font-medium text-[#141A12] hover:bg-white/85 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  {HERO_SLIDES.map((slide, idx) => {
-                    const isActive = idx === activeSlide;
-                    const isDone = idx < activeSlide;
-                    return (
-                      <button
-                        key={slide.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        aria-label={`Show slide ${idx + 1}: ${slide.title}`}
-                        onClick={() => jumpToSlide(idx)}
-                        className="group py-2 text-left cursor-pointer focus-visible:outline-none"
-                      >
-                        <div className="relative h-[3px] w-full overflow-hidden rounded-full bg-white/18">
-                          {isActive ? (
-                            <div
-                              key={`${slide.id}-${slideProgressKey}`}
-                              style={{ animationDuration: `${SLIDE_DURATION_MS}ms` }}
-                              className={`slide-progress-active h-full w-full bg-white ${
-                                carouselPaused ? 'slide-progress-paused' : ''
-                              }`}
-                            />
-                          ) : (
-                            <div
-                              className={`h-full w-full transition-opacity ${
-                                isDone ? 'bg-white/60' : 'bg-transparent group-hover:bg-white/25'
-                              }`}
-                            />
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                  <RefreshCw className={`w-3.5 h-3.5 ${adminLoading ? 'animate-spin' : ''}`} />
+                  <span>Refresh Status</span>
+                </button>
               </div>
-            </section>
-          </div>
-        ) : (
-          /* System Limits & AWS Cost Audit View */
-          <section className="mx-auto max-w-[780px] space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-                  System Limits & Cost Audit
-                </h1>
-                <p className="mt-1 text-sm text-white/60">
-                  Live AWS ECS Fargate safety guards and per-video credit usage tracking.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={loadAdminHealth}
-                disabled={adminLoading}
-                className="inline-flex items-center gap-2 rounded-full border border-white/14 bg-white/[0.06] px-4 py-2 text-xs font-medium text-white hover:bg-white/[0.12] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${adminLoading ? 'animate-spin' : ''}`} />
-                <span>Refresh Status</span>
-              </button>
-            </div>
 
-            {adminHealth ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="rounded-2xl border border-white/12 bg-[#0e0e12] p-5">
-                  <div className="flex items-center gap-2 text-xs text-white/55">
-                    <ShieldCheck className="w-4 h-4 text-[#B8FF3B]" />
-                    <span>Monthly Job Circuit Breaker</span>
-                  </div>
-                  <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-white">
-                    {adminHealth.safety_guard.monthly_jobs} /{' '}
-                    {adminHealth.safety_guard.max_monthly_jobs}
-                  </p>
-                  <p className="mt-1 text-xs text-white/50">
-                    UTC Month {adminHealth.safety_guard.month} · Region {adminHealth.region}
-                  </p>
-                </div>
-
-                <div className="rounded-2xl border border-white/12 bg-[#0e0e12] p-5">
-                  <div className="flex items-center gap-2 text-xs text-white/55">
-                    <Coins className="w-4 h-4 text-[#B8FF3B]" />
-                    <span>Active Workers & Cost Cap</span>
-                  </div>
-                  <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-white">
-                    {adminHealth.safety_guard.active_fargate_tasks} /{' '}
-                    {adminHealth.safety_guard.max_concurrent_tasks} active
-                  </p>
-                  <p className="mt-1 text-xs text-white/50 font-mono tabular-nums">
-                    Target cap: ${adminHealth.cost_audit.target_usd_per_30m_video.toFixed(4)}/video ·
-                    Cookies: {adminHealth.cookies_configured ? 'Loaded' : 'Missing'}
-                  </p>
-                </div>
-
-                <div className="sm:col-span-2 rounded-2xl border border-white/12 bg-[#0e0e12] p-5 space-y-2 text-sm">
-                  <p className="font-medium text-white">Environment Verification</p>
-                  <p className="text-white/65">
-                    {adminHealth.missing_env_vars.length === 0
-                      ? 'All required AWS ECS environment variables are configured cleanly.'
-                      : `Missing variables: ${adminHealth.missing_env_vars.join(', ')}`}
-                  </p>
-                  {adminHealth.safety_guard.ecs_check_error && (
-                    <p className="text-xs text-amber-300 font-mono">
-                      ECS notice: {adminHealth.safety_guard.ecs_check_error}
+              {adminHealth ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="rounded-2xl border border-[#141A12]/10 bg-[#FAF6EA]/80 backdrop-blur-md p-5">
+                    <div className="flex items-center gap-2 text-xs text-[#141A12]/65">
+                      <ShieldCheck className="w-4 h-4 text-[#3F6B36]" />
+                      <span>Monthly Safety Limit</span>
+                    </div>
+                    <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[#141A12]">
+                      {adminHealth.safety_guard.monthly_jobs} /{' '}
+                      {adminHealth.safety_guard.max_monthly_jobs}
                     </p>
-                  )}
+                    <p className="mt-1 text-xs text-[#141A12]/60">
+                      UTC Month {adminHealth.safety_guard.month} · Region {adminHealth.region}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-[#141A12]/10 bg-[#FAF6EA]/80 backdrop-blur-md p-5">
+                    <div className="flex items-center gap-2 text-xs text-[#141A12]/65">
+                      <Coins className="w-4 h-4 text-[#3F6B36]" />
+                      <span>Active Processing Slots</span>
+                    </div>
+                    <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[#141A12]">
+                      {adminHealth.safety_guard.active_fargate_tasks} /{' '}
+                      {adminHealth.safety_guard.max_concurrent_tasks} active
+                    </p>
+                    <p className="mt-1 text-xs text-[#141A12]/60 font-mono tabular-nums">
+                      Cookies: {adminHealth.cookies_configured ? 'Configured' : 'Missing'}
+                    </p>
+                  </div>
+
+                  <div className="sm:col-span-2 rounded-2xl border border-[#141A12]/10 bg-[#FAF6EA]/80 backdrop-blur-md p-5 space-y-2 text-sm">
+                    <p className="font-medium text-[#141A12]">Environment Check</p>
+                    <p className="text-[#141A12]/75">
+                      {adminHealth.missing_env_vars.length === 0
+                        ? 'All required configuration keys are active.'
+                        : `Missing variables: ${adminHealth.missing_env_vars.join(', ')}`}
+                    </p>
+                    {adminHealth.safety_guard.ecs_check_error && (
+                      <p className="text-xs text-amber-800 font-mono">
+                        Notice: {adminHealth.safety_guard.ecs_check_error}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-white/12 bg-[#0e0e12] p-8 text-center text-sm text-white/60">
-                {adminLoading ? 'Loading live AWS telemetry...' : 'No telemetry loaded yet.'}
-              </div>
-            )}
-          </section>
-        )}
-      </main>
+              ) : (
+                <div className="rounded-2xl border border-[#141A12]/10 bg-[#FAF6EA]/80 p-8 text-center text-sm text-[#141A12]/70">
+                  {adminLoading ? 'Loading live system telemetry...' : 'No telemetry loaded yet.'}
+                </div>
+              )}
+            </section>
+          )}
+        </main>
+      </div>
+
+      {/* Stationary Fixed Reveal Footer Positioned Behind Main Website */}
+      <RevealFooter onHeightChange={setFooterHeight} onNavigateView={handleFooterNavigate} />
 
       {/* Pipeline Halted Error Modal */}
       <AnimatePresence>
@@ -968,19 +942,19 @@ export default function ClipThatHomePage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-md p-4"
           >
             <motion.div
               initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.96, opacity: 0 }}
-              className="w-full max-w-md rounded-3xl border border-white/15 bg-[#121216] p-6 shadow-2xl"
+              className="w-full max-w-md rounded-3xl border border-white/15 bg-[#151814] p-6 text-white shadow-2xl"
             >
               <div className="flex items-start gap-3">
                 <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
                 <div>
-                  <h3 className="font-display text-lg font-semibold text-red-300">
-                    Pipeline Halted
+                  <h3 className="font-display text-lg font-medium text-red-300">
+                    Unable to process video
                   </h3>
                   <p className="mt-2 text-sm text-white/80 leading-relaxed">{errorPopup}</p>
                 </div>
@@ -992,70 +966,6 @@ export default function ClipThatHomePage() {
                   className="rounded-full bg-white text-black px-5 py-2 text-sm font-semibold hover:bg-neutral-200 transition-colors cursor-pointer"
                 >
                   Dismiss
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Get Free Credits Modal */}
-      <AnimatePresence>
-        {creditsModalOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.96, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.96, opacity: 0 }}
-              className="w-full max-w-md rounded-3xl border border-white/15 bg-[#121216] p-6 shadow-2xl"
-            >
-              <div className="flex items-center justify-between">
-                <div className="inline-flex items-center gap-2 text-[#C8FF66]">
-                  <Coins className="w-5 h-5" />
-                  <h3 className="font-display text-lg font-semibold text-white">
-                    ClipThat Credits
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCreditsModalOpen(false)}
-                  aria-label="Close credits modal"
-                  className="h-8 w-8 rounded-full hover:bg-white/10 flex items-center justify-center text-white/60 hover:text-white cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <p className="mt-3 text-sm text-white/70 leading-relaxed">
-                Each full video run uses 1 credit and produces up to 5 captioned vertical Shorts.
-                Current balance:{' '}
-                <span className="font-mono font-semibold text-[#C8FF66] tabular-nums">
-                  {credits} credits
-                </span>
-                .
-              </p>
-
-              <div className="mt-5 flex flex-wrap items-center justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setCreditsModalOpen(false)}
-                  className="rounded-full border border-white/14 px-4 py-2 text-xs font-medium text-white/80 hover:bg-white/[0.08] cursor-pointer"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  disabled={bonusClaimed}
-                  onClick={handleClaimFreeCredits}
-                  className="inline-flex items-center gap-2 rounded-full bg-[#9EFF00] text-black px-5 py-2 text-xs font-semibold hover:bg-[#b8ff42] disabled:bg-white/15 disabled:text-white/40 transition-colors cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <Gift className="w-3.5 h-3.5" />
-                  <span>{bonusClaimed ? 'Starter Bonus Claimed' : 'Claim +10 Free Credits'}</span>
                 </button>
               </div>
             </motion.div>
