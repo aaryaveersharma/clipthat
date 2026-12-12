@@ -94,6 +94,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ detail: msg }, { status });
     }
 
+    // Scenario A: Check if client closed connection before launching ECS task
+    if (request.signal.aborted) {
+      return NextResponse.json(
+        { detail: 'Client cancelled request before Fargate worker launch.', stage: 'cancelled', credits_refund_ratio: 1.0 },
+        { status: 499 }
+      );
+    }
+
     const jobId = crypto.randomUUID();
     const jobToken = crypto.randomBytes(24).toString('hex');
 
@@ -109,6 +117,7 @@ export async function POST(request: Request) {
       simulateOverBudgetStage: simulateStage,
     });
 
+    const now = Date.now();
     liveJobs.set(jobId, {
       jobId,
       jobToken,
@@ -118,11 +127,16 @@ export async function POST(request: Request) {
       requestedShorts,
       costEstimateUsd: costPlan.estimatedUsd,
       costCeilingUsd: costPlan.ceilingUsd,
-      startedAtMs: Date.now(),
+      startedAtMs: now,
+      lastHeartbeatMs: now,
       stage: 'ecs_provisioning',
       wiped: false,
       costLogged: false,
       cookiesSynced: !needsCookieStream,
+      cancelled: false,
+      cancellationInProgress: false,
+      creditsRefundRatio: 0,
+      statusHistory: [{ stage: 'ecs_provisioning', timestampMs: now }],
     });
 
     return NextResponse.json({

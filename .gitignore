@@ -15,3 +15,5 @@ cookies*.txt
 *.csv
 *.tsbuildinfo
 next-env.d.ts
+public/assets/aistudio/
+AGENTS.md

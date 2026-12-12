@@ -32,15 +32,23 @@ export interface LiveSession {
   costEstimateUsd: number;
   costCeilingUsd: number;
   startedAtMs: number;
+  lastHeartbeatMs: number;
   stage: string;
   wiped: boolean;
   costLogged: boolean;
   cookiesSynced: boolean;
+  cancelled?: boolean;
+  cancellationInProgress?: boolean;
+  cancellationReason?: string;
+  creditsRefundRatio?: number;
+  statusHistory?: Array<{ stage: string; timestampMs: number }>;
 }
 
 interface GlobalStore {
   liveJobs: Map<string, LiveSession>;
   costMetrics: CostAuditMetrics[];
+  refundedJobIds: Set<string>;
+  sweeperRunning: boolean;
 }
 
 const g = globalThis as unknown as { __clipthatStore?: GlobalStore };
@@ -48,11 +56,15 @@ if (!g.__clipthatStore) {
   g.__clipthatStore = {
     liveJobs: new Map<string, LiveSession>(),
     costMetrics: [],
+    refundedJobIds: new Set<string>(),
+    sweeperRunning: false,
   };
 }
 
 export const liveJobs = g.__clipthatStore.liveJobs;
 export const costMetrics = g.__clipthatStore.costMetrics;
+export const refundedJobIds = g.__clipthatStore.refundedJobIds;
+export const HEARTBEAT_TIMEOUT_MS = 60 * 1000; // 60s abandonment timer
 
 function parsePositiveFloat(raw: string | undefined, fallback: number): number {
   const num = Number((raw || '').trim());
@@ -502,6 +514,83 @@ export async function syncCookiesIfNeeded(
   }
 }
 
+export async function verifyTaskStopped(
+  cfg: ReturnType<typeof getEnvConfig>,
+  ecs: ECSClient,
+  taskArn: string,
+  maxRetries = 8
+): Promise<boolean> {
+  for (let i = 0; i < maxRetries; i++) {
+    try {
+      const desc = await ecs.send(
+        new DescribeTasksCommand({ cluster: cfg.ecsClusterName, tasks: [taskArn] })
+      );
+      const status = desc.tasks?.[0]?.lastStatus;
+      if (status === 'STOPPED') return true;
+    } catch {
+      // Continue polling
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return false;
+}
+
+export function markJobRefunded(jobId: string): boolean {
+  if (refundedJobIds.has(jobId)) {
+    return false;
+  }
+  refundedJobIds.add(jobId);
+  return true;
+}
+
+export function isJobRefunded(jobId: string): boolean {
+  return refundedJobIds.has(jobId);
+}
+
+export async function cancelJobSafely(
+  jobId: string,
+  reason: string
+): Promise<{ ok: boolean; alreadyCancelled: boolean }> {
+  const session = liveJobs.get(jobId);
+  if (!session) return { ok: false, alreadyCancelled: true };
+  if (session.cancelled || session.cancellationInProgress) {
+    return { ok: true, alreadyCancelled: true };
+  }
+  session.cancellationInProgress = true;
+  session.cancelled = true;
+  session.stage = 'cancelled';
+  session.cancellationReason = reason;
+  session.creditsRefundRatio = 1.0;
+  if (!session.statusHistory) session.statusHistory = [];
+  session.statusHistory.push({ stage: 'cancelled', timestampMs: Date.now() });
+
+  // If worker public IP is known, signal graceful cancellation to kill ffmpeg/whisper processes
+  if (session.publicIp) {
+    try {
+      await fetch(`http://${session.publicIp}:8080/internal/cancel`, {
+        method: 'POST',
+        headers: { 'X-Job-Token': session.jobToken },
+        signal: AbortSignal.timeout(2000),
+      });
+    } catch {
+      // Worker might not have booted yet or already stopped
+    }
+  }
+
+  const cfg = getEnvConfig();
+  const ecs = makeEcsClient(cfg);
+  await stopFargateTaskSafely(cfg, ecs, session.taskArn, reason);
+  console.info(`[FARGATE_STOP] Task ${session.taskArn} stopped for job ${jobId}. Reason: ${reason}`);
+
+  // Background verification that task is STOPPED in ECS
+  void (async () => {
+    const isStopped = await verifyTaskStopped(cfg, ecs, session.taskArn, 8);
+    console.info(`[FARGATE_STOP_VERIFIED] Task ${session.taskArn} reached STOPPED: ${isStopped}`);
+  })();
+
+  return { ok: true, alreadyCancelled: false };
+}
+
 export async function triggerFargateWipe(jobId: string): Promise<void> {
   const job = liveJobs.get(jobId);
   if (!job) return;
@@ -516,6 +605,9 @@ export async function triggerFargateWipe(jobId: string): Promise<void> {
       // Best-effort remote wipe
     }
   }
+  const cfg = getEnvConfig();
+  const ecs = makeEcsClient(cfg);
+  await stopFargateTaskSafely(cfg, ecs, job.taskArn, 'User requested manual wipe');
   job.wiped = true;
   job.stage = 'wiped';
   liveJobs.delete(jobId);
@@ -545,3 +637,52 @@ export function recordCostAudit(data: LiveJobStatus, session: LiveSession): void
     );
   }
 }
+
+export function startBackgroundSweeper(): void {
+  if (g.__clipthatStore?.sweeperRunning) return;
+  if (g.__clipthatStore) {
+    g.__clipthatStore.sweeperRunning = true;
+  }
+
+  const sweeperTimer = setInterval(async () => {
+    const now = Date.now();
+    for (const [jobId, session] of liveJobs.entries()) {
+      // 1. Abandonment: frontend stopped polling for >60s while job was in-progress
+      if (
+        session.stage !== 'ready' &&
+        session.stage !== 'wiped' &&
+        session.stage !== 'cancelled' &&
+        session.stage !== 'failed'
+      ) {
+        if (now - session.lastHeartbeatMs > HEARTBEAT_TIMEOUT_MS && !session.cancellationInProgress) {
+          console.warn(
+            `[ABANDONMENT_WATCHDOG] Job ${jobId} abandoned by client (>60s heartbeat lost: ${Math.round(
+              (now - session.lastHeartbeatMs) / 1000
+            )}s). Halting Fargate task ${session.taskArn}...`
+          );
+          await cancelJobSafely(jobId, 'ABANDONMENT: 60s frontend heartbeat timeout');
+        } else if (now - session.startedAtMs > MAX_JOB_WALL_MS && !session.cancellationInProgress) {
+          console.warn(
+            `[WALLCLOCK_WATCHDOG] Job ${jobId} exceeded 10-minute server ceiling. Halting Fargate task ${session.taskArn}...`
+          );
+          await cancelJobSafely(jobId, 'WALLCLOCK: Exceeded 10-minute limit');
+        }
+      }
+
+      // 2. Memory leak cleanup for old completed/wiped jobs (>15 minutes)
+      if (
+        (session.wiped || session.stage === 'wiped' || session.stage === 'cancelled' || session.stage === 'failed') &&
+        now - session.startedAtMs > 15 * 60 * 1000
+      ) {
+        liveJobs.delete(jobId);
+      }
+    }
+  }, 5000);
+
+  if (typeof sweeperTimer.unref === 'function') {
+    sweeperTimer.unref();
+  }
+}
+
+// Automatically start background sweeper
+startBackgroundSweeper();

@@ -144,6 +144,41 @@ active_downloads = 0
 self_destruct_deadline: Optional[float] = None
 worker_startup_sec: float = 0.0
 
+# Subprocess tracker for graceful cancellation and runaway prevention
+active_subprocesses: set[subprocess.Popen] = set()
+subprocess_lock = threading.Lock()
+
+
+def _register_subprocess(proc: subprocess.Popen) -> None:
+    with subprocess_lock:
+        active_subprocesses.add(proc)
+
+
+def _unregister_subprocess(proc: subprocess.Popen) -> None:
+    with subprocess_lock:
+        active_subprocesses.discard(proc)
+
+
+def _kill_all_active_subprocesses() -> None:
+    with subprocess_lock:
+        procs = list(active_subprocesses)
+    for p in procs:
+        try:
+            if p.poll() is None:
+                p.terminate()
+        except OSError:
+            pass
+    time.sleep(0.3)
+    for p in procs:
+        try:
+            if p.poll() is None:
+                p.kill()
+        except OSError:
+            pass
+    with subprocess_lock:
+        active_subprocesses.clear()
+
+
 # Whisper preloader state (loads 'base' in background while video downloads)
 whisper_lock = threading.Lock()
 preloaded_whisper_model: Any = None
@@ -567,7 +602,17 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
         if cookies_file and os.path.exists(cookies_file):
             cmd.extend(["--cookies", cookies_file])
         cmd.append(canonical_url)
-        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        _register_subprocess(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=180)
+            return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate()
+            return subprocess.CompletedProcess(cmd, -1, stdout, stderr)
+        finally:
+            _unregister_subprocess(proc)
 
     def _has_valid_video(path: str) -> bool:
         if not os.path.exists(path) or os.path.getsize(path) < 10240:
@@ -1201,43 +1246,45 @@ def _render_single_clip(
         vf += f",ass='{escaped_ass}'"
 
     duration = max(1.0, clip["end_sec"] - clip["start_sec"])
-    proc = subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-ss",
-            f"{clip['start_sec']:.2f}",
-            "-i",
-            source_path,
-            "-t",
-            f"{duration:.2f}",
-            "-vf",
-            vf,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "24",
-            "-pix_fmt",
-            "yuv420p",
-            "-threads",
-            "1",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-movflags",
-            "+faststart",
-            out_mp4,
-        ],
-        capture_output=True,
-        check=False,
-    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        f"{clip['start_sec']:.2f}",
+        "-i",
+        source_path,
+        "-t",
+        f"{duration:.2f}",
+        "-vf",
+        vf,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "24",
+        "-pix_fmt",
+        "yuv420p",
+        "-threads",
+        "1",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        out_mp4,
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    _register_subprocess(proc)
+    try:
+        stdout_b, stderr_b = proc.communicate()
+    finally:
+        _unregister_subprocess(proc)
     if os.path.exists(ass_path):
         os.remove(ass_path)
     if proc.returncode != 0 or not os.path.exists(out_mp4):
-        err_msg = (proc.stderr or b"FFmpeg encode failed").decode("utf-8", "ignore")
+        err_msg = (stderr_b or b"FFmpeg encode failed").decode("utf-8", "ignore")
         raise RuntimeError(f"FFmpeg render error on clip {idx}: {err_msg[-240:]}")
     sz = os.path.getsize(out_mp4)
     clip["size_bytes"] = sz
@@ -1307,6 +1354,7 @@ def _run_cost_watchdog() -> None:
             cost_tracker.check_limits("watchdog_tick")
         except CostGuardTriggeredError as exc:
             logger.warning("Background cost watchdog tripped for job %s: %s", JOB_ID, exc.reason)
+            _kill_all_active_subprocesses()
             return
 
 
@@ -1565,8 +1613,24 @@ def internal_download_clip(
 @internal_app.post("/internal/wipe")
 def internal_wipe(x_job_token: Optional[str] = Header(default=None)) -> JSONResponse:
     _require_token(x_job_token)
+    _kill_all_active_subprocesses()
     _shutdown_after_delay(0.5)
     return JSONResponse({"ok": True, "wiping": True})
+
+
+@internal_app.post("/internal/cancel")
+def internal_cancel(x_job_token: Optional[str] = Header(default=None)) -> JSONResponse:
+    _require_token(x_job_token)
+    logger.info("Cancellation requested for job %s. Terminating all active subprocesses.", JOB_ID)
+    _kill_all_active_subprocesses()
+    cleanup_job_files()
+    _update_state(
+        stage="cancelled",
+        message="Job cancelled by user or abandonment watchdog.",
+        wiped=True,
+    )
+    _shutdown_after_delay(0.2)
+    return JSONResponse({"ok": True, "cancelled": True})
 
 
 if __name__ == "__main__":
