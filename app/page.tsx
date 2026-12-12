@@ -149,13 +149,6 @@ export default function ClipThatHomePage() {
         creditsRef.current = val;
         setCredits(val);
       }
-      const savedRefunds = window.localStorage.getItem('clipthat_refunded_jobs_v1');
-      if (savedRefunds) {
-        const arr = JSON.parse(savedRefunds) as string[];
-        if (Array.isArray(arr)) {
-          arr.forEach((id) => refundedJobsRef.current.add(id));
-        }
-      }
     } catch {
       // Ignore storage failures
     }
@@ -178,14 +171,6 @@ export default function ClipThatHomePage() {
       const charged = chargedCreditsRef.current.get(targetJobId) || 0;
       if (charged <= 0) return 0;
       refundedJobsRef.current.add(targetJobId);
-      try {
-        window.localStorage.setItem(
-          'clipthat_refunded_jobs_v1',
-          JSON.stringify(Array.from(refundedJobsRef.current))
-        );
-      } catch {
-        // Ignore storage failures
-      }
       const refundAmount = Math.round(charged * Math.min(1, ratio) * 100) / 100;
       if (refundAmount > 0) {
         updateCredits(creditsRef.current + refundAmount);
@@ -220,7 +205,7 @@ export default function ClipThatHomePage() {
     setActiveSlide(idx);
   };
 
-  // Poll active job status every 1s (serves as frontend heartbeat to backend)
+  // Poll active job status every 1s
   useEffect(() => {
     if (!jobId) return;
     let cancelled = false;
@@ -236,24 +221,7 @@ export default function ClipThatHomePage() {
           return;
         }
         setJobStatus(parsed.data);
-        if (parsed.data.stage === 'cancelled' || parsed.data.cancelled) {
-          const ratio =
-            typeof parsed.data.credits_refund_ratio === 'number'
-              ? parsed.data.credits_refund_ratio
-              : 1.0;
-          const refunded = applyJobRefundIfNeeded(jobId, ratio);
-          const cancelMsg =
-            parsed.data.cancellation_reason ||
-            parsed.data.message ||
-            'Generation was cancelled.';
-          setErrorPopup(
-            refunded > 0
-              ? `${cancelMsg} (${refunded} credit${refunded === 1 ? '' : 's'} refunded.)`
-              : cancelMsg
-          );
-          setJobId(null);
-          setJobStatus(null);
-        } else if (parsed.data.stage === 'failed') {
+        if (parsed.data.stage === 'failed') {
           const ratio =
             typeof parsed.data.credits_refund_ratio === 'number'
               ? parsed.data.credits_refund_ratio
@@ -280,7 +248,7 @@ export default function ClipThatHomePage() {
           setJobId(null);
         }
       } catch {
-        // Keep polling on transient network hiccup (60s grace period on backend)
+        // Keep polling on transient network hiccup
       }
     };
 
@@ -291,44 +259,6 @@ export default function ClipThatHomePage() {
       window.clearInterval(timer);
     };
   }, [jobId, applyJobRefundIfNeeded]);
-
-  // Graceful browser-close beaconing
-  useEffect(() => {
-    const handleBeforeUnload = () => {
-      if (jobId && jobStatus && jobStatus.stage !== 'ready' && jobStatus.stage !== 'wiped') {
-        try {
-          if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
-            navigator.sendBeacon(`/api/jobs/${jobId}/cancel`);
-          } else {
-            void fetch(`/api/jobs/${jobId}/cancel`, { method: 'POST', keepalive: true });
-          }
-        } catch {
-          // Ignore unload errors
-        }
-      }
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => {
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-    };
-  }, [jobId, jobStatus]);
-
-  const handleCancelJob = async () => {
-    if (!jobId) return;
-    try {
-      await fetch(`/api/jobs/${jobId}/cancel`, { method: 'POST' });
-    } catch {
-      // Best-effort cancel
-    }
-    const refunded = applyJobRefundIfNeeded(jobId, 1.0);
-    setErrorPopup(
-      refunded > 0
-        ? `Job cancelled. ${refunded} credit${refunded === 1 ? '' : 's'} refunded.`
-        : 'Job cancelled.'
-    );
-    setJobId(null);
-    setJobStatus(null);
-  };
 
   const handleStartJob = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -730,29 +660,13 @@ export default function ClipThatHomePage() {
                       </h2>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {jobStatus.stage !== 'ready' &&
-                        jobStatus.stage !== 'wiped' &&
-                        jobStatus.stage !== 'failed' && (
-                          <button
-                            type="button"
-                            onClick={handleCancelJob}
-                            className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] hover:bg-red-500/20 border border-white/14 hover:border-red-500/40 px-3 py-1.5 text-xs font-medium text-white/80 hover:text-red-200 transition-colors cursor-pointer"
-                            title="Cancel generation and restore credits"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            <span>Cancel</span>
-                          </button>
-                        )}
-
-                      {typeof jobStatus.self_destruct_remaining_sec === 'number' &&
-                        jobStatus.stage === 'ready' && (
-                          <div className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] border border-white/14 px-3 py-1.5 text-xs font-mono tabular-nums text-white/90">
-                            <Clock className="w-3.5 h-3.5 text-[#F6E9A4]" />
-                            <span>Auto-delete in {formatSec(jobStatus.self_destruct_remaining_sec)}</span>
-                          </div>
-                        )}
-                    </div>
+                    {typeof jobStatus.self_destruct_remaining_sec === 'number' &&
+                      jobStatus.stage === 'ready' && (
+                        <div className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] border border-white/14 px-3 py-1.5 text-xs font-mono tabular-nums text-white/90">
+                          <Clock className="w-3.5 h-3.5 text-[#F6E9A4]" />
+                          <span>Auto-delete in {formatSec(jobStatus.self_destruct_remaining_sec)}</span>
+                        </div>
+                      )}
                   </div>
 
                   {jobStatus.stage !== 'wiped' && jobStatus.stage !== 'failed' && (

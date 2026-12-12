@@ -63,8 +63,6 @@ export interface LiveJobStatus {
   credits_refund_ratio?: number;
   cost_audit?: CostAudit | null;
   self_destruct_remaining_sec?: number | null;
-  cancelled?: boolean;
-  cancellation_reason?: string | null;
 }
 
 export interface AdminHealthResponse {

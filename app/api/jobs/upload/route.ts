@@ -129,14 +129,6 @@ export async function POST(request: Request) {
 
     incrementMonthlyCount(cfg.maxMonthlyJobs);
 
-    // Scenario A: Check if client closed connection before launching ECS task
-    if (request.signal.aborted) {
-      return NextResponse.json(
-        { detail: 'Client cancelled request before Fargate worker launch.', stage: 'cancelled', credits_refund_ratio: 1.0 },
-        { status: 499 }
-      );
-    }
-
     const { taskArn } = await launchFargateTask({
       cfg,
       ecs,
@@ -162,10 +154,6 @@ export async function POST(request: Request) {
       wiped: false,
       costLogged: false,
       cookiesSynced: true,
-      cancelled: false,
-      cancellationInProgress: false,
-      creditsRefundRatio: 0,
-      statusHistory: [{ stage: 'ecs_provisioning', timestampMs: now }],
     });
 
     const publicIp = await waitForWorkerReady(cfg, ecs, taskArn, jobToken);
