@@ -118,10 +118,14 @@ export default function ClipThatHomePage() {
 
   // Clean zero default for new users — no automatic starter bonus
   const [credits, setCredits] = useState<number>(0);
+  const creditsRef = useRef<number>(0);
+  const chargedCreditsRef = useRef<Map<string, number>>(new Map());
+  const refundedJobsRef = useRef<Set<string>>(new Set());
 
   const [inputMode, setInputMode] = useState<'youtube' | 'upload'>('youtube');
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [requestedShorts, setRequestedShorts] = useState<number>(5);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -141,7 +145,9 @@ export default function ClipThatHomePage() {
     try {
       const saved = window.localStorage.getItem(CREDITS_STORAGE_KEY);
       if (saved !== null && !Number.isNaN(Number(saved))) {
-        setCredits(Math.max(0, Number(saved)));
+        const val = Math.max(0, Number(saved));
+        creditsRef.current = val;
+        setCredits(val);
       }
     } catch {
       // Ignore storage failures
@@ -149,7 +155,8 @@ export default function ClipThatHomePage() {
   }, []);
 
   const updateCredits = useCallback((nextVal: number) => {
-    const clamped = Math.max(0, nextVal);
+    const clamped = Math.max(0, Math.round(nextVal * 100) / 100);
+    creditsRef.current = clamped;
     setCredits(clamped);
     try {
       window.localStorage.setItem(CREDITS_STORAGE_KEY, String(clamped));
@@ -157,6 +164,21 @@ export default function ClipThatHomePage() {
       // Ignore storage failures
     }
   }, []);
+
+  const applyJobRefundIfNeeded = useCallback(
+    (targetJobId: string, ratio: number): number => {
+      if (ratio <= 0 || refundedJobsRef.current.has(targetJobId)) return 0;
+      const charged = chargedCreditsRef.current.get(targetJobId) || 0;
+      if (charged <= 0) return 0;
+      refundedJobsRef.current.add(targetJobId);
+      const refundAmount = Math.round(charged * Math.min(1, ratio) * 100) / 100;
+      if (refundAmount > 0) {
+        updateCredits(creditsRef.current + refundAmount);
+      }
+      return refundAmount;
+    },
+    [updateCredits]
+  );
 
   useEffect(() => {
     if (videoRef.current) {
@@ -200,8 +222,28 @@ export default function ClipThatHomePage() {
         }
         setJobStatus(parsed.data);
         if (parsed.data.stage === 'failed') {
-          setErrorPopup(parsed.data.error || parsed.data.message || 'Pipeline failed.');
+          const ratio =
+            typeof parsed.data.credits_refund_ratio === 'number'
+              ? parsed.data.credits_refund_ratio
+              : 1.0;
+          const refunded = applyJobRefundIfNeeded(jobId, ratio);
+          const baseErr =
+            parsed.data.error ||
+            parsed.data.message ||
+            'Processing could not be completed due to a temporary processing limit.';
+          setErrorPopup(
+            refunded > 0
+              ? `${baseErr} (${refunded} credit${refunded === 1 ? '' : 's'} refunded.)`
+              : baseErr
+          );
           setJobId(null);
+        } else if (
+          parsed.data.stage === 'ready' &&
+          parsed.data.partial_success &&
+          typeof parsed.data.credits_refund_ratio === 'number' &&
+          parsed.data.credits_refund_ratio > 0
+        ) {
+          applyJobRefundIfNeeded(jobId, parsed.data.credits_refund_ratio);
         } else if (parsed.data.stage === 'wiped' || parsed.data.wiped) {
           setJobId(null);
         }
@@ -216,7 +258,7 @@ export default function ClipThatHomePage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [jobId]);
+  }, [jobId, applyJobRefundIfNeeded]);
 
   const handleStartJob = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -242,31 +284,47 @@ export default function ClipThatHomePage() {
         res = await fetch('/api/jobs/youtube', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: youtubeUrl.trim() }),
+          body: JSON.stringify({
+            url: youtubeUrl.trim(),
+            requested_shorts: requestedShorts,
+          }),
         });
       } else {
         const form = new FormData();
         form.append('file', selectedFile as File);
+        form.append('requested_shorts', String(requestedShorts));
         res = await fetch('/api/jobs/upload', {
           method: 'POST',
           body: form,
         });
       }
 
-      const parsed = await parseApiResponse<{ job_id: string; stage: string; message: string }>(res);
+      const parsed = await parseApiResponse<{
+        job_id: string;
+        stage: string;
+        message: string;
+        requested_shorts?: number;
+        cost_estimate_usd?: number;
+        cost_ceiling_usd?: number;
+      }>(res);
       if (!parsed.ok || !parsed.data) {
         setErrorPopup(parsed.errorDetail || 'Failed to start job.');
         return;
       }
 
-      if (credits > 0) {
-        updateCredits(credits - 1);
+      const charged = creditsRef.current > 0 ? 1 : 0;
+      if (charged > 0) {
+        chargedCreditsRef.current.set(parsed.data.job_id, charged);
+        updateCredits(creditsRef.current - charged);
       }
       setJobId(parsed.data.job_id);
       setJobStatus({
         job_id: parsed.data.job_id,
         stage: parsed.data.stage,
         message: parsed.data.message,
+        requested_shorts: parsed.data.requested_shorts ?? requestedShorts,
+        cost_estimate_usd: parsed.data.cost_estimate_usd ?? null,
+        cost_ceiling_usd: parsed.data.cost_ceiling_usd ?? null,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to reach ClipThat backend.';
@@ -339,7 +397,7 @@ export default function ClipThatHomePage() {
                 <div className="h-8 flex items-center rounded-full border border-[#141A12]/12 bg-white/75 pl-2.5 pr-1 gap-1.5">
                   <Coins className="w-3.5 h-3.5 text-[#141A12] shrink-0" aria-hidden="true" />
                   <span className="font-mono text-xs font-semibold tabular-nums text-[#141A12] whitespace-nowrap">
-                    {credits}
+                    {Number.isInteger(credits) ? credits : credits.toFixed(1)}
                   </span>
                   <button
                     type="button"
@@ -447,57 +505,75 @@ export default function ClipThatHomePage() {
                 }}
               />
 
-              <div className="px-5 pt-4 pb-2">
-                {inputMode === 'youtube' ? (
-                  <input
-                    type="url"
-                    value={youtubeUrl}
-                    onChange={(e) => setYoutubeUrl(e.target.value)}
-                    placeholder="Paste a YouTube link"
-                    aria-label="Paste a YouTube link"
-                    className="w-full bg-transparent text-base sm:text-[17px] text-white placeholder:text-white/45 focus:outline-none py-1.5"
-                  />
-                ) : (
-                  <div className="flex items-center justify-between gap-3 py-1.5">
-                    {selectedFile ? (
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="h-9 w-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
-                          <FileVideo className="w-4 h-4 text-white" />
+              <div className="px-4 sm:px-5 pt-4 pb-2 flex items-center gap-2">
+                <div className="flex-1 min-w-0">
+                  {inputMode === 'youtube' ? (
+                    <input
+                      type="url"
+                      value={youtubeUrl}
+                      onChange={(e) => setYoutubeUrl(e.target.value)}
+                      placeholder="Paste a YouTube link"
+                      aria-label="Paste a YouTube link"
+                      className="w-full bg-transparent text-base sm:text-[17px] text-white placeholder:text-white/45 focus:outline-none py-1.5"
+                    />
+                  ) : (
+                    <div className="flex items-center justify-between gap-3 py-1.5">
+                      {selectedFile ? (
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="h-9 w-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
+                            <FileVideo className="w-4 h-4 text-white" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-white truncate">
+                              {selectedFile.name}
+                            </p>
+                            <p className="text-xs font-mono text-white/55 tabular-nums">
+                              {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB
+                            </p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-white truncate">
-                            {selectedFile.name}
-                          </p>
-                          <p className="text-xs font-mono text-white/55 tabular-nums">
-                            {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="text-left text-base text-white/50 hover:text-white/80 transition-colors cursor-pointer"
-                      >
-                        Choose an .mp4 or .mov video (up to 30 min)...
-                      </button>
-                    )}
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="text-left text-base text-white/50 hover:text-white/80 transition-colors cursor-pointer"
+                        >
+                          Choose an .mp4 or .mov video (up to 30 min)...
+                        </button>
+                      )}
 
-                    {selectedFile && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFile(null);
-                          if (fileInputRef.current) fileInputRef.current.value = '';
-                        }}
-                        aria-label="Remove selected file"
-                        className="h-8 w-8 rounded-full hover:bg-white/10 flex items-center justify-center text-white/60 hover:text-white shrink-0 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                )}
+                      {selectedFile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedFile(null);
+                            if (fileInputRef.current) fileInputRef.current.value = '';
+                          }}
+                          aria-label="Remove selected file"
+                          className="h-8 w-8 rounded-full hover:bg-white/10 flex items-center justify-center text-white/60 hover:text-white shrink-0 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <label className="shrink-0 flex items-center">
+                  <span className="sr-only">Number of Shorts</span>
+                  <select
+                    aria-label="Number of Shorts"
+                    value={requestedShorts}
+                    onChange={(e) => setRequestedShorts(Number(e.target.value))}
+                    className="rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/14 px-2.5 py-1 text-[11px] font-medium text-white/90 focus:outline-none focus:border-white/35 cursor-pointer"
+                  >
+                    <option value={1} className="bg-[#151814] text-white">1 Short</option>
+                    <option value={2} className="bg-[#151814] text-white">2 Shorts</option>
+                    <option value={3} className="bg-[#151814] text-white">3 Shorts</option>
+                    <option value={4} className="bg-[#151814] text-white">4 Shorts</option>
+                    <option value={5} className="bg-[#151814] text-white">5 Shorts</option>
+                  </select>
+                </label>
               </div>
 
               <div className="px-3.5 sm:px-4 pb-3.5 pt-2 flex items-center justify-between gap-2 sm:gap-3">

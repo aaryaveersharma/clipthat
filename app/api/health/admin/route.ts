@@ -52,7 +52,9 @@ export async function GET() {
       ecs_check_error: ecsCheckError,
     },
     cost_audit: {
-      target_usd_per_30m_video: 0.0094,
+      max_cost_per_short_usd: cfg.maxCostPerShortUsd,
+      min_job_cost_ceiling_usd: cfg.minJobCostCeilingUsd,
+      target_usd_per_30m_video: Number(Math.max(cfg.minJobCostCeilingUsd, 5 * cfg.maxCostPerShortUsd).toFixed(4)),
       tracked_session_jobs: costMetrics.length,
       average_usd: avgCost,
       latest_job_cost: costMetrics[costMetrics.length - 1] || null,

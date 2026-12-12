@@ -1,14 +1,15 @@
 """
 AWS ECS Fargate Worker (ARM64 / Graviton, 2 vCPU, 4 GB RAM).
-Optimized for rapid end-to-end Shorts generation inside ephemeral /tmp/{job_id}/:
+Optimized for rapid, low-cost Shorts generation inside ephemeral /tmp/{job_id}/:
   - Immediate uvicorn health binding (Whisper 'base' preloaded concurrently during download)
-  - Single-pass yt-dlp + deno EJS solver + concurrent fragments + instant VTT subtitle capture
-  - Two-stage transcription for videos > 120s:
-      1) Instant YouTube VTT cue parsing OR fast 'tiny' (word_timestamps=False) hook scan
+  - Single-pass yt-dlp + deno EJS solver + concurrent fragments + free VTT subtitle capture
+  - Two-stage transcription for videos > 120s (zero Amazon Transcribe):
+      1) Instant YouTube VTT cue parsing OR time-bounded 'tiny' hook scan
       2) Segment-only audio extraction & 'base' (word_timestamps=True) strictly on selected 30-59s clips
-  - Amazon Bedrock (amazon.nova-lite-v1:0) with fast-fail throttling guard -> instant local fallback
+  - Amazon Bedrock (amazon.nova-lite-v1:0) with strict call-count guard -> free local fallback
   - Parallel 2-worker FFmpeg 9:16 (-preset ultrafast) rendering + styled .ass captions
-  - 10-minute self-destruct watchdog + instant post-download wipe & container exit
+  - Real-time per-job CostTracker & hard per-Short ceiling watchdog (independent of delayed AWS billing)
+  - Reduced 240s auto-delete + 75s post-ZIP early exit & instant cleanup
 
 Zero S3, zero Amazon Transcribe, zero external storage.
 """
@@ -40,6 +41,7 @@ from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
 
 from safety_guard import check_disk_space
 
@@ -49,16 +51,30 @@ logging.basicConfig(
 )
 logger = logging.getLogger("clipforge.worker")
 
-FARGATE_ARM64_HOURLY_USD = 0.079
-FARGATE_PER_SEC_USD = FARGATE_ARM64_HOURLY_USD / 3600.0
+# Measured ap-southeast-2 (Sydney) pricing from live AWS Cost Explorer:
+# - ECS Fargate ARM64 vCPU: $0.03885 / vCPU-hr * 2 = $0.07770 / hr
+# - ECS Fargate ARM64 RAM:  $0.00426 / GB-hr * 4   = $0.01704 / hr
+# - VPC Public IPv4 InUse:  $0.00500 / hr
+FARGATE_VCPU_HOURLY_USD = 2.0 * 0.03885
+FARGATE_MEM_HOURLY_USD = 4.0 * 0.00426
+PUBLIC_IPV4_HOURLY_USD = 0.00500
+FARGATE_TOTAL_HOURLY_USD = FARGATE_VCPU_HOURLY_USD + FARGATE_MEM_HOURLY_USD + PUBLIC_IPV4_HOURLY_USD
+FARGATE_TOTAL_PER_SEC_USD = FARGATE_TOTAL_HOURLY_USD / 3600.0
+
+# Amazon Bedrock Nova Lite pricing (ap-southeast-2) & cross-region egress (APS2 -> Render USW2)
 NOVA_LITE_INPUT_PER_1K_USD = 0.00006
 NOVA_LITE_OUTPUT_PER_1K_USD = 0.00024
+EGRESS_PER_GB_USD = 0.098
+
 MAX_VIDEO_DURATION_SEC = 1800  # 30 minutes hard gatekeeper
 SHORT_SINGLE_PASS_LIMIT_SEC = 120.0
-HARD_DISCOVERY_BUDGET_SEC = 75.0
-MAX_DISCOVERY_SAFETY_SEC = 105.0
+HARD_DISCOVERY_BUDGET_SEC = 65.0
+MAX_DISCOVERY_SAFETY_SEC = 90.0
+MAX_ACTIVE_PROCESSING_SEC = 480.0  # Hard 8-minute runtime guard prevents 40+ min runaway tasks
+MAX_BEDROCK_CALLS_PER_JOB = 2
 MIN_SPEECH_WORDS = 40
-SELF_DESTRUCT_SECONDS = 600  # 10 minutes
+SELF_DESTRUCT_SECONDS = 240  # 4 minutes max post-ready idle window
+POST_ZIP_GRACE_SECONDS = 75  # Tightens idle window to 75s once full ZIP bundle finishes downloading
 COOKIES_PATH = "/tmp/cookies.txt"
 ALLOWED_YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
 
@@ -68,12 +84,46 @@ JOB_ID = os.environ.get("JOB_ID", "").strip()
 JOB_TOKEN = os.environ.get("JOB_TOKEN", "").strip()
 INPUT_MODE = os.environ.get("INPUT_MODE", "youtube").strip().lower()
 YOUTUBE_URL = os.environ.get("YOUTUBE_URL", "").strip()
-AWS_REGION = os.environ.get("AWS_REGION", "us-east-1").strip()
+AWS_REGION = os.environ.get("AWS_REGION", "ap-southeast-2").strip()
 YT_COOKIES_B64 = os.environ.get("YT_COOKIES_B64", "").strip()
 YT_COOKIES_GZ_B64 = os.environ.get("YT_COOKIES_GZ_B64", "").strip()
 WAIT_FOR_COOKIES = os.environ.get("WAIT_FOR_COOKIES", "").strip() == "1"
 WHISPER_MODEL_DIR = os.environ.get("WHISPER_MODEL_DIR", "/opt/whisper-models").strip()
 WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL_SIZE", "base").strip()
+
+try:
+    REQUESTED_SHORTS = max(1, min(5, int(os.environ.get("REQUESTED_SHORTS", "5").strip() or "5")))
+except ValueError:
+    REQUESTED_SHORTS = 5
+
+
+def _parse_positive_float(name: str, default_val: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default_val
+    try:
+        parsed = float(raw)
+        return parsed if parsed > 0 else default_val
+    except ValueError:
+        return default_val
+
+
+MAX_COST_PER_SHORT_USD = _parse_positive_float("MAX_COST_PER_SHORT_USD", 0.012)
+MIN_JOB_COST_CEILING_USD = _parse_positive_float("MIN_JOB_COST_CEILING_USD", 0.025)
+BASE_JOB_CEILING_USD = round(max(MIN_JOB_COST_CEILING_USD, REQUESTED_SHORTS * MAX_COST_PER_SHORT_USD), 6)
+
+# Optional strict test override: can ONLY lower ceiling below BASE_JOB_CEILING_USD (never raise spend)
+_override_raw = os.environ.get("COST_CEILING_OVERRIDE_USD", "").strip()
+if _override_raw:
+    try:
+        _ov = float(_override_raw)
+        JOB_COST_CEILING_USD = round(min(BASE_JOB_CEILING_USD, max(0.00001, _ov)), 6)
+    except ValueError:
+        JOB_COST_CEILING_USD = BASE_JOB_CEILING_USD
+else:
+    JOB_COST_CEILING_USD = BASE_JOB_CEILING_USD
+
+SIMULATE_OVER_BUDGET_STAGE = os.environ.get("SIMULATE_OVER_BUDGET_STAGE", "").strip().lower()
 
 if not re.fullmatch(r"[a-f0-9-]{36}", JOB_ID):
     raise RuntimeError("Invalid or missing JOB_ID UUID.")
@@ -92,6 +142,7 @@ cookies_ready_event = threading.Event()
 streamed_cookies_b64: Optional[str] = None
 active_downloads = 0
 self_destruct_deadline: Optional[float] = None
+worker_startup_sec: float = 0.0
 
 # Whisper preloader state (loads 'base' in background while video downloads)
 whisper_lock = threading.Lock()
@@ -99,9 +150,152 @@ preloaded_whisper_model: Any = None
 whisper_preload_error: Optional[str] = None
 whisper_preload_done = threading.Event()
 
+
+class CostGuardTriggeredError(Exception):
+    """Raised immediately when real-time job cost or anomaly limits exceed configured thresholds."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class CostTracker:
+    """Thread-safe real-time resource & cost accounting independent of delayed AWS billing."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.bedrock_calls = 0
+        self.bedrock_input_tokens = 0
+        self.bedrock_output_tokens = 0
+        self.bedrock_model_id = "none"
+        self.bedrock_fallback_reason: Optional[str] = None
+        self.whisper_calls = 0
+        self.discovery_passes = 0
+        self.egress_est_bytes = 0
+        self.generated_shorts = 0
+        self.guard_triggered = False
+        self.guard_reason: Optional[str] = None
+        self.cleanup_completed = False
+
+    def record_bedrock(
+        self,
+        calls: int,
+        in_tokens: int,
+        out_tokens: int,
+        model_id: str,
+        fallback_reason: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            self.bedrock_calls += calls
+            self.bedrock_input_tokens += max(0, in_tokens)
+            self.bedrock_output_tokens += max(0, out_tokens)
+            self.bedrock_model_id = model_id
+            self.bedrock_fallback_reason = fallback_reason
+
+    def record_whisper(self, is_discovery: bool = False) -> None:
+        with self._lock:
+            self.whisper_calls += 1
+            if is_discovery:
+                self.discovery_passes += 1
+
+    def record_generated_clip(self, size_bytes: int) -> None:
+        with self._lock:
+            self.generated_shorts += 1
+            self.egress_est_bytes += max(0, size_bytes)
+
+    def mark_cleanup_completed(self) -> None:
+        with self._lock:
+            self.cleanup_completed = True
+
+    def trigger(self, reason: str) -> None:
+        with self._lock:
+            if not self.guard_triggered:
+                self.guard_triggered = True
+                self.guard_reason = reason
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            runtime_sec = max(0.0, time.monotonic() - JOB_START_TS)
+            vcpu_usd = (runtime_sec / 3600.0) * FARGATE_VCPU_HOURLY_USD
+            mem_usd = (runtime_sec / 3600.0) * FARGATE_MEM_HOURLY_USD
+            ip_usd = (runtime_sec / 3600.0) * PUBLIC_IPV4_HOURLY_USD
+            fargate_usd = vcpu_usd + mem_usd + ip_usd
+            bedrock_usd = (
+                (self.bedrock_input_tokens / 1000.0) * NOVA_LITE_INPUT_PER_1K_USD
+                + (self.bedrock_output_tokens / 1000.0) * NOVA_LITE_OUTPUT_PER_1K_USD
+            )
+            egress_usd = (self.egress_est_bytes / (1024.0 ** 3)) * EGRESS_PER_GB_USD
+            total_usd = fargate_usd + bedrock_usd + egress_usd
+            per_short = (
+                round(total_usd / self.generated_shorts, 6) if self.generated_shorts > 0 else None
+            )
+            return {
+                "requested_shorts": REQUESTED_SHORTS,
+                "generated_shorts": self.generated_shorts,
+                "worker_startup_sec": round(worker_startup_sec, 2),
+                "processing_duration_sec": round(runtime_sec, 2),
+                "fargate_runtime_sec": round(runtime_sec, 2),
+                "fargate_vcpu_usd": round(vcpu_usd, 6),
+                "fargate_memory_usd": round(mem_usd, 6),
+                "public_ipv4_usd": round(ip_usd, 6),
+                "fargate_usd": round(fargate_usd, 6),
+                "bedrock_model_id": self.bedrock_model_id,
+                "bedrock_calls": self.bedrock_calls,
+                "bedrock_input_tokens": self.bedrock_input_tokens,
+                "bedrock_output_tokens": self.bedrock_output_tokens,
+                "bedrock_usd": round(bedrock_usd, 6),
+                "bedrock_fallback_reason": self.bedrock_fallback_reason,
+                "whisper_calls": self.whisper_calls,
+                "egress_est_bytes": self.egress_est_bytes,
+                "egress_est_usd": round(egress_usd, 6),
+                "total_usd": round(total_usd, 6),
+                "cost_ceiling_usd": JOB_COST_CEILING_USD,
+                "per_short_ceiling_usd": MAX_COST_PER_SHORT_USD,
+                "cost_per_generated_short_usd": per_short,
+                "cost_guard_triggered": self.guard_triggered,
+                "cost_guard_reason": self.guard_reason,
+                "cleanup_completed": self.cleanup_completed,
+                "target_cap_usd": JOB_COST_CEILING_USD,
+                "within_target": total_usd <= JOB_COST_CEILING_USD,
+            }
+
+    def check_limits(self, checkpoint: str) -> None:
+        snap = self.snapshot()
+        if SIMULATE_OVER_BUDGET_STAGE == checkpoint:
+            reason = f"Simulated over-budget cost guard triggered at checkpoint '{checkpoint}'"
+            self.trigger(reason)
+            raise CostGuardTriggeredError(reason)
+        if snap["bedrock_calls"] > MAX_BEDROCK_CALLS_PER_JOB:
+            reason = f"Abnormal Bedrock call count ({snap['bedrock_calls']} > {MAX_BEDROCK_CALLS_PER_JOB})"
+            self.trigger(reason)
+            raise CostGuardTriggeredError(reason)
+        if snap["discovery_passes"] if "discovery_passes" in snap else self.discovery_passes > 1:
+            reason = f"Duplicate discovery Whisper pass blocked at {checkpoint}"
+            self.trigger(reason)
+            raise CostGuardTriggeredError(reason)
+        if snap["processing_duration_sec"] > MAX_ACTIVE_PROCESSING_SEC:
+            reason = (
+                f"Processing duration {snap['processing_duration_sec']:.1f}s exceeded "
+                f"safety cap {MAX_ACTIVE_PROCESSING_SEC:.0f}s at {checkpoint}"
+            )
+            self.trigger(reason)
+            raise CostGuardTriggeredError(reason)
+        if snap["total_usd"] > JOB_COST_CEILING_USD:
+            reason = (
+                f"Estimated cost ${snap['total_usd']:.6f} exceeded job hard ceiling "
+                f"${JOB_COST_CEILING_USD:.6f} at {checkpoint}"
+            )
+            self.trigger(reason)
+            raise CostGuardTriggeredError(reason)
+
+
+cost_tracker = CostTracker()
+
 job_state: Dict[str, Any] = {
     "job_id": JOB_ID,
     "input_mode": INPUT_MODE,
+    "requested_shorts": REQUESTED_SHORTS,
+    "generated_shorts": 0,
     "stage": "downloading_video" if INPUT_MODE == "youtube" else "awaiting_upload",
     "message": "Fetching YouTube video stream..." if INPUT_MODE == "youtube" else "Container ready for upload.",
     "duration_sec": None,
@@ -111,6 +305,10 @@ job_state: Dict[str, Any] = {
     "zip_ready": False,
     "wiped": False,
     "error": None,
+    "cost_ceiling_usd": JOB_COST_CEILING_USD,
+    "cost_guard_triggered": False,
+    "partial_success": False,
+    "credits_refund_ratio": 0.0,
     "cost_audit": None,
     "self_destruct_remaining_sec": None,
 }
@@ -134,8 +332,38 @@ def cleanup_job_files() -> None:
             shutil.rmtree(JOB_DIR, ignore_errors=True)
         if os.path.exists(COOKIES_PATH):
             os.remove(COOKIES_PATH)
+        cost_tracker.mark_cleanup_completed()
     except OSError as exc:
         logger.warning("Cleanup warning: %s", exc)
+
+
+def _log_cost_audit(audit: Dict[str, Any], duration_sec: float = 0.0) -> None:
+    logger.info(
+        "[COST_AUDIT] job=%s requested_shorts=%d generated_shorts=%d startup_sec=%.2f "
+        "processing_sec=%.2f fargate_usd=$%.6f ipv4_usd=$%.6f bedrock_calls=%d "
+        "bedrock_in=%d bedrock_out=%d bedrock_usd=$%.6f whisper_calls=%d "
+        "egress_bytes=%d egress_usd=$%.6f total_usd=$%.6f ceiling_usd=$%.6f "
+        "guard_triggered=%s guard_reason=%s cleanup=%s",
+        JOB_ID,
+        audit["requested_shorts"],
+        audit["generated_shorts"],
+        audit["worker_startup_sec"],
+        audit["processing_duration_sec"],
+        audit["fargate_vcpu_usd"] + audit["fargate_memory_usd"],
+        audit["public_ipv4_usd"],
+        audit["bedrock_calls"],
+        audit["bedrock_input_tokens"],
+        audit["bedrock_output_tokens"],
+        audit["bedrock_usd"],
+        audit["whisper_calls"],
+        audit["egress_est_bytes"],
+        audit["egress_est_usd"],
+        audit["total_usd"],
+        audit["cost_ceiling_usd"],
+        audit["cost_guard_triggered"],
+        audit.get("cost_guard_reason") or "none",
+        audit["cleanup_completed"],
+    )
 
 
 def _shutdown_after_delay(delay_sec: float = 0.5) -> None:
@@ -148,7 +376,14 @@ def _shutdown_after_delay(delay_sec: float = 0.5) -> None:
                 break
             time.sleep(1.0)
         cleanup_job_files()
-        _update_state(wiped=True, stage="wiped", message="Workspace wiped and container stopped.")
+        final_audit = cost_tracker.snapshot()
+        _update_state(
+            wiped=True,
+            stage="wiped",
+            message="Workspace wiped and container stopped.",
+            cost_audit=final_audit,
+        )
+        _log_cost_audit(final_audit)
         logger.info("Job %s wiped cleanly. Shutting down Fargate container.", JOB_ID)
         os._exit(0)
 
@@ -177,6 +412,8 @@ def _start_self_destruct_watchdog(seconds: int = SELF_DESTRUCT_SECONDS) -> None:
                     JOB_ID,
                 )
                 cleanup_job_files()
+                final_audit = cost_tracker.snapshot()
+                _log_cost_audit(final_audit)
                 os._exit(0)
 
     threading.Thread(target=_watch, daemon=True).start()
@@ -298,7 +535,6 @@ def _find_downloaded_vtt() -> Optional[str]:
     candidates = sorted(glob.glob(os.path.join(JOB_DIR, "*.vtt")))
     if not candidates:
         return None
-    # Prefer English track if multiple tracks were written
     for path in candidates:
         lower = os.path.basename(path).lower()
         if ".en" in lower:
@@ -331,7 +567,7 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
         if cookies_file and os.path.exists(cookies_file):
             cmd.extend(["--cookies", cookies_file])
         cmd.append(canonical_url)
-        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
 
     def _has_valid_video(path: str) -> bool:
         if not os.path.exists(path) or os.path.getsize(path) < 10240:
@@ -341,15 +577,14 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
         except Exception:
             return False
 
-    # Pass 1: Default smart client (deno + yt-dlp-ejs + cookies)
     dl_proc = _run_yt_dlp()
     combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
 
     if not os.path.exists(output_mp4) and "does not pass filter" in combined_out.lower():
         raise ValueError("Please upload a video 30 minutes or shorter.")
 
-    # Pass 2: Fallback without mweb/broken player client variants if initial client failed to produce valid MP4
     if not _has_valid_video(output_mp4):
+        cost_tracker.check_limits("yt_dlp_retry")
         logger.warning("Primary yt-dlp attempt failed (%s); retrying with android/tv client.", combined_out[:220])
         dl_proc = _run_yt_dlp("youtube:player_client=android,tv,web_safari")
         combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
@@ -368,7 +603,7 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
 
 
 def _try_fetch_vtt(canonical_url: str, cookies_file: Optional[str]) -> Optional[str]:
-    """Best-effort 5s check for primary English VTT captions; silently falls back to fast tiny Whisper on 429/miss."""
+    """Best-effort 5s free subtitle check; avoids Whisper discovery scan completely when available."""
     try:
         sub_tmpl = os.path.join(JOB_DIR, "subs.%(ext)s")
         cmd = [
@@ -406,7 +641,6 @@ def _vtt_ts_to_sec(raw_ts: str) -> float:
 
 
 def _parse_vtt_words(vtt_path: str) -> List[Dict[str, Any]]:
-    """Fast WebVTT subtitle parser with rolling duplicate-line suppression."""
     words: List[Dict[str, Any]] = []
     if not vtt_path or not os.path.exists(vtt_path):
         return words
@@ -449,7 +683,6 @@ def _parse_vtt_words(vtt_path: str) -> List[Dict[str, Any]]:
             cleaned = re.sub(r"\s+", " ", cleaned)
             if not cleaned:
                 continue
-            # YouTube auto-captions often repeat the previous line at the top of the next rolling cue
             if cleaned == last_clean_line:
                 continue
             body_lines.append(cleaned)
@@ -535,7 +768,8 @@ def _segments_to_words(segments: Any, offset_sec: float = 0.0) -> List[Dict[str,
 
 
 def _transcribe_single_pass_short(video_path: str) -> List[Dict[str, Any]]:
-    """Fast single-pass 'base' word-timestamp transcription for short videos (<= 120s)."""
+    cost_tracker.check_limits("before_short_transcribe")
+    cost_tracker.record_whisper(is_discovery=False)
     _update_state(stage="transcribing", message="Extracting audio & syncing word captions...")
     audio_wav = os.path.join(JOB_DIR, "audio_short.wav")
     _extract_audio_wav(video_path, audio_wav)
@@ -558,7 +792,9 @@ def _transcribe_single_pass_short(video_path: str) -> List[Dict[str, Any]]:
 
 
 def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> List[Dict[str, Any]]:
-    """Stage 1 for long videos (> 120s) without subtitles: fast 'tiny' scan with word_timestamps=False."""
+    """Stage 1 for long videos (> 120s) without subtitles: fast 'tiny' scan capped by time & cost guard."""
+    cost_tracker.check_limits("before_discovery_scan")
+    cost_tracker.record_whisper(is_discovery=True)
     _update_state(stage="transcribing", message="Scanning video for viral hooks (0%)...")
     audio_wav = os.path.join(JOB_DIR, "audio_discovery.wav")
     _extract_audio_wav(video_path, audio_wav)
@@ -577,6 +813,7 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> List[Di
             condition_on_previous_text=False,
         )
         for seg in segments:
+            cost_tracker.check_limits("during_discovery_scan")
             text = (seg.text or "").strip()
             if text:
                 parts = text.split()
@@ -603,7 +840,7 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> List[Di
             elapsed_scan = time.monotonic() - scan_start
             if elapsed_scan >= HARD_DISCOVERY_BUDGET_SEC and len(words) >= MIN_SPEECH_WORDS:
                 logger.info(
-                    "Discovery scan budget %.1fs reached with %d words at %.1fs/%.1fs; advancing to hook selection.",
+                    "Discovery scan budget %.1fs reached with %d words at %.1fs/%.1fs; advancing.",
                     elapsed_scan,
                     len(words),
                     float(seg.end),
@@ -625,7 +862,7 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> List[Di
 def _transcribe_selected_clips(
     source_path: str, hooks: List[Dict[str, Any]], fallback_words: List[Dict[str, Any]]
 ) -> Dict[int, List[Dict[str, Any]]]:
-    """Stage 2: Extract ONLY selected 30-59s audio slices and transcribe with 'base' word_timestamps=True."""
+    cost_tracker.check_limits("before_clip_sync")
     _update_state(
         stage="transcribing",
         message=f"Syncing word-accurate captions across {len(hooks)} selected Shorts...",
@@ -635,6 +872,8 @@ def _transcribe_selected_clips(
 
     try:
         for clip in hooks:
+            cost_tracker.check_limits(f"clip_sync_{clip['index']}")
+            cost_tracker.record_whisper(is_discovery=False)
             idx = clip["index"]
             start_s = float(clip["start_sec"])
             clip_dur = max(1.0, float(clip["end_sec"]) - start_s)
@@ -668,6 +907,7 @@ def _transcribe_selected_clips(
 
 
 def _group_words_for_prompt(words: List[Dict[str, Any]]) -> str:
+    # Compact transcript blocks (up to 260 lines) keep Bedrock input token spend under ~$0.0002
     lines: List[str] = []
     bucket: List[str] = []
     bucket_start = 0.0
@@ -677,15 +917,15 @@ def _group_words_for_prompt(words: List[Dict[str, Any]]) -> str:
             bucket_start = w["start"]
         bucket.append(w["word"])
         bucket_end = w["end"]
-        if len(bucket) >= 12 or (bucket_end - bucket_start) >= 6.0:
+        if len(bucket) >= 14 or (bucket_end - bucket_start) >= 7.0:
             lines.append(f"[{bucket_start:.1f}s-{bucket_end:.1f}s] {' '.join(bucket)}")
             bucket = []
     if bucket:
         lines.append(f"[{bucket_start:.1f}s-{bucket_end:.1f}s] {' '.join(bucket)}")
-    return "\n".join(lines[:450])
+    return "\n".join(lines[:260])
 
 
-def _converse_nova_lite(prompt: str) -> tuple[str, int, int]:
+def _converse_nova_lite(prompt: str) -> tuple[str, int, int, str]:
     bedrock = boto3.client(
         "bedrock-runtime",
         region_name=AWS_REGION,
@@ -701,30 +941,33 @@ def _converse_nova_lite(prompt: str) -> tuple[str, int, int]:
 
     last_err: Optional[Exception] = None
     for model_id in candidate_models:
+        if cost_tracker.bedrock_calls >= MAX_BEDROCK_CALLS_PER_JOB:
+            raise RuntimeError("Bedrock per-job API call limit reached.")
         try:
             resp = bedrock.converse(
                 modelId=model_id,
                 messages=[{"role": "user", "content": [{"text": prompt}]}],
-                inferenceConfig={"maxTokens": 1200, "temperature": 0.2},
+                inferenceConfig={"maxTokens": 900, "temperature": 0.2},
             )
             text_parts = [
                 block.get("text", "")
                 for block in resp.get("output", {}).get("message", {}).get("content", [])
             ]
             usage = resp.get("usage", {})
-            return (
-                "".join(text_parts),
-                int(usage.get("inputTokens", 0)),
-                int(usage.get("outputTokens", 0)),
-            )
+            in_t = int(usage.get("inputTokens", 0))
+            out_t = int(usage.get("outputTokens", 0))
+            cost_tracker.record_bedrock(1, in_t, out_t, model_id, None)
+            return "".join(text_parts), in_t, out_t, model_id
         except ClientError as exc:
             last_err = exc
             code = exc.response.get("Error", {}).get("Code", "")
             msg = exc.response.get("Error", {}).get("Message", "")
             if code == "ThrottlingException" or "too many tokens" in msg.lower():
+                cost_tracker.record_bedrock(1, 0, 0, "local-fallback", f"{code}: {msg}")
                 raise
             if code == "ValidationException" and "inference profile" in msg.lower():
                 continue
+            cost_tracker.record_bedrock(1, 0, 0, "local-fallback", f"{code}: {msg}")
             raise
     if last_err:
         raise last_err
@@ -732,9 +975,9 @@ def _converse_nova_lite(prompt: str) -> tuple[str, int, int]:
 
 
 def _local_fallback_hooks(
-    words: List[Dict[str, Any]], total_duration: float
+    words: List[Dict[str, Any]], total_duration: float, max_clips: int
 ) -> List[Dict[str, Any]]:
-    """Deterministic fallback hook selector when Bedrock daily quota is throttled."""
+    """Free deterministic hook selector scoring high-density speech windows across the timeline."""
     if total_duration < 30.0:
         end_t = min(59.0, max(1.0, total_duration))
         snippet = " ".join(w["word"] for w in words[:16])[:120] or "Full highlight clip"
@@ -751,16 +994,49 @@ def _local_fallback_hooks(
         ]
 
     target_len = 42.0
-    max_clips = min(5, max(1, int(total_duration // 32.0)))
-    step = total_duration / max_clips
-    hooks: List[Dict[str, Any]] = []
-    for i in range(max_clips):
-        w_start = max(0.0, i * step)
+    possible_clips = max(1, int(total_duration // 32.0))
+    clip_count = min(max_clips, possible_clips)
+
+    # Candidate sliding windows every 12 seconds, scored by word count + punchy punctuation
+    candidates: List[tuple[float, float, float]] = []
+    pos = 0.0
+    while pos + 30.0 <= total_duration + 0.5:
+        w_start = max(0.0, pos)
         w_end = min(total_duration, w_start + target_len)
         if w_end - w_start < 30.0:
             w_start = max(0.0, w_end - 30.0)
-        if w_end - w_start > 59.0:
-            w_end = w_start + 59.0
+        seg_words = [w for w in words if w["start"] >= w_start and w["end"] <= w_end]
+        if seg_words:
+            punct_bonus = sum(
+                2.5 for w in seg_words if any(ch in w["word"] for ch in ("?", "!", "%"))
+            )
+            score = len(seg_words) + punct_bonus
+            candidates.append((score, w_start, w_end))
+        pos += 14.0
+
+    selected_windows: List[tuple[float, float]] = []
+    for _, ws, we in sorted(candidates, key=lambda x: -x[0]):
+        if all((we <= s + 2.0 or ws >= e - 2.0) for s, e in selected_windows):
+            selected_windows.append((ws, we))
+            if len(selected_windows) >= clip_count:
+                break
+
+    # Backfill evenly if candidate windows overlapped on tight videos
+    if len(selected_windows) < clip_count:
+        step = total_duration / clip_count
+        for i in range(clip_count):
+            if len(selected_windows) >= clip_count:
+                break
+            ws = max(0.0, i * step)
+            we = min(total_duration, ws + target_len)
+            if we - ws < 30.0:
+                ws = max(0.0, we - 30.0)
+            if all((we <= s + 1.0 or ws >= e - 1.0) for s, e in selected_windows):
+                selected_windows.append((ws, we))
+
+    selected_windows.sort(key=lambda x: x[0])
+    hooks: List[Dict[str, Any]] = []
+    for i, (w_start, w_end) in enumerate(selected_windows[:clip_count]):
         seg_words = [w for w in words if w["start"] >= w_start and w["end"] <= w_end]
         if seg_words:
             w_start = max(0.0, seg_words[0]["start"] - 0.15)
@@ -793,40 +1069,39 @@ def _local_fallback_hooks(
 
 def _select_viral_hooks(
     words: List[Dict[str, Any]], total_duration: float
-) -> tuple[List[Dict[str, Any]], int, int, Optional[str]]:
+) -> List[Dict[str, Any]]:
+    cost_tracker.check_limits("before_hook_selection")
     _update_state(stage="selecting_hooks", message="Selecting viral hooks via Bedrock Nova Lite...")
     transcript_text = _group_words_for_prompt(words)
     prompt = (
         f"You are an expert YouTube Shorts editor. Analyze this transcript "
-        f"(total duration: {total_duration:.1f}s) and select up to 5 high-retention non-overlapping "
-        "viral Shorts hooks. Each clip MUST be strictly between 30 and 59 seconds long.\n\n"
-        "Return ONLY valid JSON with a top-level key `hooks` containing up to 5 objects:\n"
+        f"(total duration: {total_duration:.1f}s) and select up to {REQUESTED_SHORTS} high-retention "
+        "non-overlapping viral Shorts hooks. Each clip MUST be strictly between 30 and 59 seconds long.\n\n"
+        f'Return ONLY valid JSON with a top-level key `hooks` containing up to {REQUESTED_SHORTS} objects:\n'
         '{"hooks": [{"title": "string", "hook": "string", "start_sec": 0.0, "end_sec": 45.0}]}\n\n'
         f"Transcript:\n{transcript_text}\n"
     )
 
     try:
-        raw_reply, in_tokens, out_tokens = _converse_nova_lite(prompt)
-    except ClientError as exc:
-        code = exc.response.get("Error", {}).get("Code", "ClientError")
-        msg = exc.response.get("Error", {}).get("Message", str(exc))
-        logger.warning("Bedrock Nova Lite throttled/unavailable (%s: %s); selecting hooks locally.", code, msg)
-        return _local_fallback_hooks(words, total_duration), 0, 0, f"{code}: {msg}"
+        raw_reply, in_tokens, out_tokens, model_id = _converse_nova_lite(prompt)
+    except (ClientError, RuntimeError) as exc:
+        logger.warning("Bedrock Nova Lite unavailable (%s); selecting hooks locally ($0.00).", exc)
+        return _local_fallback_hooks(words, total_duration, REQUESTED_SHORTS)
 
     cleaned = re.sub(r"^```(?:json)?|```$", "", raw_reply.strip(), flags=re.MULTILINE).strip()
     s_idx = cleaned.find("{")
     e_idx = cleaned.rfind("}")
     if s_idx == -1 or e_idx == -1:
         logger.warning("Bedrock JSON parse failed; falling back to local hook selector.")
-        return _local_fallback_hooks(words, total_duration), in_tokens, out_tokens, "Invalid JSON fallback"
+        return _local_fallback_hooks(words, total_duration, REQUESTED_SHORTS)
     parsed = json.loads(cleaned[s_idx : e_idx + 1])
     raw_hooks = parsed.get("hooks", [])
     if not isinstance(raw_hooks, list) or not raw_hooks:
         logger.warning("Bedrock returned zero hooks; falling back to local hook selector.")
-        return _local_fallback_hooks(words, total_duration), in_tokens, out_tokens, "Empty hooks fallback"
+        return _local_fallback_hooks(words, total_duration, REQUESTED_SHORTS)
 
     validated: List[Dict[str, Any]] = []
-    for idx, item in enumerate(raw_hooks[:5], start=1):
+    for idx, item in enumerate(raw_hooks[:REQUESTED_SHORTS], start=1):
         start = max(0.0, float(item.get("start_sec", 0.0)))
         end = min(total_duration, float(item.get("end_sec", start + 45.0)))
 
@@ -854,7 +1129,7 @@ def _select_viral_hooks(
                 "duration_sec": round(max(1.0, end - start), 2),
             }
         )
-    return validated, in_tokens, out_tokens, None
+    return validated
 
 
 def _ass_ts(seconds: float) -> str:
@@ -914,7 +1189,7 @@ def _write_ass_subtitles(
 
 def _render_single_clip(
     source_path: str, words: List[Dict[str, Any]], clip: Dict[str, Any]
-) -> str:
+) -> Dict[str, Any]:
     idx = clip["index"]
     ass_path = os.path.join(JOB_DIR, f"short_{idx}.ass")
     out_mp4 = os.path.join(JOB_DIR, clip["filename"])
@@ -964,38 +1239,88 @@ def _render_single_clip(
     if proc.returncode != 0 or not os.path.exists(out_mp4):
         err_msg = (proc.stderr or b"FFmpeg encode failed").decode("utf-8", "ignore")
         raise RuntimeError(f"FFmpeg render error on clip {idx}: {err_msg[-240:]}")
-    clip["size_bytes"] = os.path.getsize(out_mp4)
-    return out_mp4
+    sz = os.path.getsize(out_mp4)
+    clip["size_bytes"] = sz
+    cost_tracker.record_generated_clip(sz)
+    _update_state(generated_shorts=cost_tracker.generated_shorts)
+    return {"clip": clip, "path": out_mp4}
 
 
 def _render_shorts_and_zip(
     source_path: str, words_by_clip: Dict[int, List[Dict[str, Any]]], hooks: List[Dict[str, Any]]
-) -> str:
+) -> tuple[List[Dict[str, Any]], bool, Optional[str]]:
+    """
+    Renders Shorts in 2-clip parallel batches, checking the cost guard between batches
+    so any budget trip stops further rendering cleanly and preserves completed Shorts.
+    """
+    cost_tracker.check_limits("before_render")
     _update_state(stage="rendering_shorts", message=f"Rendering {len(hooks)} vertical 1080x1920 Shorts...")
-    workers = min(2, max(1, len(hooks)))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [
-            pool.submit(_render_single_clip, source_path, words_by_clip.get(clip["index"], []), clip)
-            for clip in hooks
-        ]
-        rendered_paths = [f.result() for f in futures]
+
+    completed_clips: List[Dict[str, Any]] = []
+    completed_paths: List[str] = []
+    guard_reason: Optional[str] = None
+
+    batch_size = 2
+    for offset in range(0, len(hooks), batch_size):
+        checkpoint = f"after_clip_{len(completed_clips)}" if completed_clips else "render_batch_start"
+        try:
+            cost_tracker.check_limits(checkpoint)
+        except CostGuardTriggeredError as exc:
+            guard_reason = exc.reason
+            if not completed_clips:
+                raise
+            logger.warning("Cost guard triggered mid-render after %d clips: %s", len(completed_clips), guard_reason)
+            break
+
+        batch = hooks[offset : offset + batch_size]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as pool:
+            futures = [
+                pool.submit(_render_single_clip, source_path, words_by_clip.get(clip["index"], []), clip)
+                for clip in batch
+            ]
+            for fut in futures:
+                res = fut.result()
+                completed_clips.append(res["clip"])
+                completed_paths.append(res["path"])
 
     if os.path.exists(source_path):
         os.remove(source_path)
 
     zip_path = os.path.join(JOB_DIR, "shorts_bundle.zip")
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
-        for mp4_path in rendered_paths:
+        for mp4_path in completed_paths:
             zf.write(mp4_path, arcname=os.path.basename(mp4_path))
-    return zip_path
+
+    return completed_clips, guard_reason is not None, guard_reason
+
+
+def _run_cost_watchdog() -> None:
+    """Independent 2-second monitor checking runtime/cost limits while pipeline executes."""
+    while True:
+        time.sleep(2.0)
+        with state_lock:
+            st = job_state.get("stage", "")
+            wiped = job_state.get("wiped", False)
+        if wiped or st in {"ready", "failed", "wiped"}:
+            return
+        try:
+            cost_tracker.check_limits("watchdog_tick")
+        except CostGuardTriggeredError as exc:
+            logger.warning("Background cost watchdog tripped for job %s: %s", JOB_ID, exc.reason)
+            return
 
 
 def _run_pipeline() -> None:
+    global worker_startup_sec
     cookies_file: Optional[str] = None
+    duration = 0.0
     try:
         check_disk_space("/tmp")
-        # Preload faster-whisper 'base' in background while downloading video
         _start_whisper_preload()
+        worker_startup_sec = time.monotonic() - JOB_START_TS
+        threading.Thread(target=_run_cost_watchdog, daemon=True).start()
+
+        cost_tracker.check_limits("pipeline_start")
 
         canonical_yt_url: Optional[str] = None
         if INPUT_MODE == "youtube":
@@ -1015,20 +1340,19 @@ def _run_pipeline() -> None:
                 raise ValueError("Please upload a video 30 minutes or shorter.")
             _update_state(duration_sec=duration)
 
-        # Two-stage transcription strategy eliminates full-video word_timestamps bottleneck
-        words_by_clip: Dict[int, List[Dict[str, Any]]] = {}
+        cost_tracker.check_limits("after_download")
 
+        words_by_clip: Dict[int, List[Dict[str, Any]]] = {}
         if duration <= SHORT_SINGLE_PASS_LIMIT_SEC:
             words = _transcribe_single_pass_short(source_path)
             word_count = len(words)
             _update_state(word_count=word_count)
             if word_count < MIN_SPEECH_WORDS:
                 raise ValueError("No speech detected to generate Shorts.")
-            hooks, in_tokens, out_tokens, bedrock_fallback_reason = _select_viral_hooks(words, duration)
+            hooks = _select_viral_hooks(words, duration)
             for clip in hooks:
                 words_by_clip[clip["index"]] = words
         else:
-            # Stage 1: Best-effort 5s VTT fetch if YouTube, else fast 'tiny' discovery scan
             discovery_words: List[Dict[str, Any]] = []
             vtt_path = _try_fetch_vtt(canonical_yt_url, cookies_file) if canonical_yt_url else None
             if vtt_path:
@@ -1047,62 +1371,85 @@ def _run_pipeline() -> None:
             if word_count < MIN_SPEECH_WORDS:
                 raise ValueError("No speech detected to generate Shorts.")
 
-            hooks, in_tokens, out_tokens, bedrock_fallback_reason = _select_viral_hooks(
-                discovery_words, duration
-            )
-
-            # Stage 2: Extract ONLY the selected 30-59s clips and run 'base' word-level sync
+            hooks = _select_viral_hooks(discovery_words, duration)
             words_by_clip = _transcribe_selected_clips(source_path, hooks, discovery_words)
 
-        _render_shorts_and_zip(source_path, words_by_clip, hooks)
-
-        elapsed_sec = round(time.monotonic() - JOB_START_TS, 2)
-        fargate_usd = round(elapsed_sec * FARGATE_PER_SEC_USD, 6)
-        bedrock_usd = round(
-            (in_tokens / 1000.0) * NOVA_LITE_INPUT_PER_1K_USD
-            + (out_tokens / 1000.0) * NOVA_LITE_OUTPUT_PER_1K_USD,
-            6,
-        )
-        total_usd = round(fargate_usd + bedrock_usd, 6)
-        cost_audit = {
-            "fargate_runtime_sec": elapsed_sec,
-            "fargate_usd": fargate_usd,
-            "bedrock_model_id": "local-fallback" if bedrock_fallback_reason else "amazon.nova-lite-v1:0",
-            "bedrock_input_tokens": in_tokens,
-            "bedrock_output_tokens": out_tokens,
-            "bedrock_usd": bedrock_usd,
-            "bedrock_fallback_reason": bedrock_fallback_reason,
-            "total_usd": total_usd,
-            "target_cap_usd": 0.0094,
-            "within_target": total_usd <= 0.0094,
-        }
-        logger.info(
-            "[COST_AUDIT] job=%s duration=%.1fs fargate_sec=%.2fs fargate_usd=$%.6f "
-            "bedrock_in=%d bedrock_out=%d bedrock_usd=$%.6f total_usd=$%.6f",
-            JOB_ID,
-            duration,
-            elapsed_sec,
-            fargate_usd,
-            in_tokens,
-            out_tokens,
-            bedrock_usd,
-            total_usd,
+        completed_clips, partial_guard_triggered, _ = _render_shorts_and_zip(
+            source_path, words_by_clip, hooks
         )
 
+        # Final post-render check if simulated at completion
+        if SIMULATE_OVER_BUDGET_STAGE == "after_render_fail":
+            cost_tracker.trigger("Simulated over-budget abort after render check")
+            raise CostGuardTriggeredError("Simulated over-budget abort after render check")
+
+        cost_audit = cost_tracker.snapshot()
+        elapsed_sec = cost_audit["processing_duration_sec"]
+        generated_count = len(completed_clips)
+        refund_ratio = (
+            round(max(0.0, (REQUESTED_SHORTS - generated_count) / max(1, REQUESTED_SHORTS)), 4)
+            if partial_guard_triggered and generated_count < REQUESTED_SHORTS
+            else 0.0
+        )
+
+        _log_cost_audit(cost_audit, duration)
         _start_self_destruct_watchdog(SELF_DESTRUCT_SECONDS)
+
+        if partial_guard_triggered:
+            ready_msg = (
+                f"Generated {generated_count} of {REQUESTED_SHORTS} Shorts before reaching the safety "
+                f"processing limit ({elapsed_sec:.1f}s). Unused credits have been refunded."
+            )
+        else:
+            ready_msg = (
+                f"Shorts ready in {elapsed_sec:.1f}s. Download before the 4-minute auto-delete timer expires."
+            )
+
         _update_state(
             stage="ready",
-            message=f"Shorts ready in {elapsed_sec:.1f}s. Download before the 10-minute auto-delete timer expires.",
-            clips=hooks,
+            message=ready_msg,
+            clips=completed_clips,
+            generated_shorts=generated_count,
             zip_ready=True,
             elapsed_sec=elapsed_sec,
+            cost_guard_triggered=partial_guard_triggered,
+            partial_success=partial_guard_triggered,
+            credits_refund_ratio=refund_ratio,
             cost_audit=cost_audit,
         )
+    except CostGuardTriggeredError as exc:
+        logger.error("Cost guard stopped job %s cleanly: %s", JOB_ID, exc.reason)
+        cleanup_job_files()
+        cost_audit = cost_tracker.snapshot()
+        _log_cost_audit(cost_audit, duration)
+        user_msg = (
+            "Processing could not be completed due to a temporary processing limit. "
+            "Your credits have been preserved."
+        )
+        _update_state(
+            stage="failed",
+            error=user_msg,
+            message=user_msg,
+            generated_shorts=0,
+            cost_guard_triggered=True,
+            credits_refund_ratio=1.0,
+            cost_audit=cost_audit,
+        )
+        _shutdown_after_delay(20.0)
     except Exception as exc:
         logger.error("Job %s failed: %s", JOB_ID, exc)
         cleanup_job_files()
-        _update_state(stage="failed", error=str(exc), message=str(exc))
-        _shutdown_after_delay(45.0)
+        cost_audit = cost_tracker.snapshot()
+        _log_cost_audit(cost_audit, duration)
+        _update_state(
+            stage="failed",
+            error=str(exc),
+            message=str(exc),
+            generated_shorts=0,
+            credits_refund_ratio=1.0,
+            cost_audit=cost_audit,
+        )
+        _shutdown_after_delay(20.0)
     finally:
         if cookies_file and os.path.exists(cookies_file):
             try:
@@ -1167,10 +1514,14 @@ def internal_status(x_job_token: Optional[str] = Header(default=None)) -> JSONRe
     return JSONResponse(payload)
 
 
-def _decrement_download() -> None:
-    global active_downloads
+def _on_download_complete(tighten_to_zip_grace: bool = False) -> None:
+    global active_downloads, self_destruct_deadline
     with state_lock:
         active_downloads = max(0, active_downloads - 1)
+        if tighten_to_zip_grace and self_destruct_deadline is not None:
+            self_destruct_deadline = min(
+                self_destruct_deadline, time.monotonic() + POST_ZIP_GRACE_SECONDS
+            )
 
 
 @internal_app.get("/internal/download/zip")
@@ -1186,7 +1537,7 @@ def internal_download_zip(x_job_token: Optional[str] = Header(default=None)) -> 
         path=zip_path,
         media_type="application/zip",
         filename="shorts_bundle.zip",
-        background=_decrement_download,
+        background=BackgroundTask(_on_download_complete, True),
     )
 
 
@@ -1207,7 +1558,7 @@ def internal_download_clip(
         path=clip_path,
         media_type="video/mp4",
         filename=f"short_{clip_idx}.mp4",
-        background=_decrement_download,
+        background=BackgroundTask(_on_download_complete, False),
     )
 
 

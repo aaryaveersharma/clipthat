@@ -3,8 +3,10 @@ import {
   getEnvConfig,
   liveJobs,
   makeEcsClient,
+  MAX_JOB_WALL_MS,
   recordCostAudit,
   resolveTaskStatusAndIp,
+  stopFargateTaskSafely,
   syncCookiesIfNeeded,
 } from '@/src/lib/clipforge-aws';
 import type { LiveJobStatus } from '@/src/shared/types';
@@ -39,6 +41,34 @@ export async function GET(
     const cfg = getEnvConfig();
     const ecs = makeEcsClient(cfg);
 
+    // Server-side hard wall-clock runaway guard independent of worker state
+    if (
+      session.stage !== 'ready' &&
+      Date.now() - session.startedAtMs > MAX_JOB_WALL_MS
+    ) {
+      await stopFargateTaskSafely(
+        cfg,
+        ecs,
+        session.taskArn,
+        'Runaway job exceeded 10-minute server wall-clock ceiling'
+      );
+      session.stage = 'failed';
+      session.wiped = true;
+      liveJobs.delete(jobId);
+      return NextResponse.json({
+        job_id: jobId,
+        stage: 'failed',
+        requested_shorts: session.requestedShorts,
+        generated_shorts: 0,
+        cost_guard_triggered: true,
+        credits_refund_ratio: 1.0,
+        message:
+          'Processing could not be completed due to a temporary processing limit. Your credits have been preserved.',
+        error:
+          'Processing could not be completed due to a temporary processing limit. Your credits have been preserved.',
+      });
+    }
+
     if (!session.publicIp) {
       const { status, publicIp, stoppedReason } = await resolveTaskStatusAndIp(
         cfg,
@@ -47,9 +77,13 @@ export async function GET(
       );
       if (status === 'STOPPED') {
         session.stage = 'failed';
+        liveJobs.delete(jobId);
         return NextResponse.json({
           job_id: jobId,
           stage: 'failed',
+          requested_shorts: session.requestedShorts,
+          generated_shorts: 0,
+          credits_refund_ratio: 1.0,
           message: stoppedReason || 'Fargate task stopped unexpectedly.',
           error: stoppedReason || 'Fargate task stopped unexpectedly.',
         });
@@ -60,6 +94,9 @@ export async function GET(
         return NextResponse.json({
           job_id: jobId,
           stage: 'ecs_provisioning',
+          requested_shorts: session.requestedShorts,
+          cost_estimate_usd: session.costEstimateUsd,
+          cost_ceiling_usd: session.costCeilingUsd,
           message: `Launching ephemeral AWS Fargate worker (${status.toLowerCase()})...`,
         });
       }
@@ -78,6 +115,9 @@ export async function GET(
         return NextResponse.json({
           job_id: jobId,
           stage: 'booting_worker',
+          requested_shorts: session.requestedShorts,
+          cost_estimate_usd: session.costEstimateUsd,
+          cost_ceiling_usd: session.costCeilingUsd,
           message: 'Worker warming up faster-whisper speech engine...',
         });
       }
@@ -88,7 +128,11 @@ export async function GET(
         session.wiped = true;
         liveJobs.delete(jobId);
       }
-      return NextResponse.json(data);
+      return NextResponse.json({
+        ...data,
+        cost_estimate_usd: session.costEstimateUsd,
+        cost_ceiling_usd: data.cost_ceiling_usd ?? session.costCeilingUsd,
+      });
     } catch {
       const { status, stoppedReason } = await resolveTaskStatusAndIp(cfg, ecs, session.taskArn);
       if (status === 'STOPPED') {
@@ -98,13 +142,17 @@ export async function GET(
           return NextResponse.json({
             job_id: jobId,
             stage: 'wiped',
-            message: '10-minute auto-delete timer expired and workspace was wiped.',
+            message: 'Auto-delete timer expired and temporary workspace was wiped.',
             wiped: true,
           });
         }
+        liveJobs.delete(jobId);
         return NextResponse.json({
           job_id: jobId,
           stage: 'failed',
+          requested_shorts: session.requestedShorts,
+          generated_shorts: 0,
+          credits_refund_ratio: 1.0,
           message: stoppedReason || 'Fargate worker exited before completion.',
           error: stoppedReason || 'Fargate worker exited before completion.',
         });
@@ -113,6 +161,9 @@ export async function GET(
       return NextResponse.json({
         job_id: jobId,
         stage: 'booting_worker',
+        requested_shorts: session.requestedShorts,
+        cost_estimate_usd: session.costEstimateUsd,
+        cost_ceiling_usd: session.costCeilingUsd,
         message: 'Connecting to Fargate worker on port 8080...',
       });
     }

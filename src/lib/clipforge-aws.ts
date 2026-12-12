@@ -3,6 +3,7 @@ import {
   ECSClient,
   ListTasksCommand,
   RunTaskCommand,
+  StopTaskCommand,
 } from '@aws-sdk/client-ecs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -14,12 +15,23 @@ export const MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024;
 export const MAX_CONCURRENT_TASKS = 3;
 export const MAX_VIDEO_DURATION_SEC = 1800;
 
+// Measured ap-southeast-2 (Sydney) rates:
+// 2 vCPU * $0.03885 + 4 GB * $0.00426 + Public IPv4 $0.00500 = $0.09974 / hr
+export const FARGATE_HOURLY_TOTAL_USD = 0.09974;
+export const EGRESS_PER_GB_USD = 0.098;
+export const BEDROCK_TYPICAL_JOB_USD = 0.000246;
+export const MAX_JOB_WALL_MS = 10 * 60 * 1000;
+
 export interface LiveSession {
   jobId: string;
   jobToken: string;
   taskArn: string;
   publicIp: string | null;
   inputMode: 'youtube' | 'upload';
+  requestedShorts: number;
+  costEstimateUsd: number;
+  costCeilingUsd: number;
+  startedAtMs: number;
   stage: string;
   wiped: boolean;
   costLogged: boolean;
@@ -42,6 +54,11 @@ if (!g.__clipthatStore) {
 export const liveJobs = g.__clipthatStore.liveJobs;
 export const costMetrics = g.__clipthatStore.costMetrics;
 
+function parsePositiveFloat(raw: string | undefined, fallback: number): number {
+  const num = Number((raw || '').trim());
+  return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
 export function getEnvConfig() {
   return {
     accessKeyId: (process.env.AWS_ACCESS_KEY_ID || '').trim(),
@@ -53,7 +70,73 @@ export function getEnvConfig() {
     ecsSecurityGroupId: (process.env.ECS_SECURITY_GROUP_ID || '').trim(),
     ytCookiesB64: (process.env.YT_COOKIES_B64 || '').trim(),
     maxMonthlyJobs: Math.max(1, Number(process.env.MAX_MONTHLY_JOBS || '3000') || 3000),
+    maxCostPerShortUsd: parsePositiveFloat(process.env.MAX_COST_PER_SHORT_USD, 0.012),
+    minJobCostCeilingUsd: parsePositiveFloat(process.env.MIN_JOB_COST_CEILING_USD, 0.025),
+    costAuditTestKey: (process.env.COST_AUDIT_TEST_KEY || '').trim(),
     ecsContainerName: (process.env.ECS_CONTAINER_NAME || 'clipforge-worker').trim(),
+  };
+}
+
+export function isAuthorizedCostTestRequest(
+  request: Request,
+  cfg: ReturnType<typeof getEnvConfig>
+): boolean {
+  const provided = (request.headers.get('x-clipthat-audit-key') || '').trim();
+  if (!provided) return false;
+  const expected = cfg.costAuditTestKey || cfg.secretAccessKey.slice(0, 12);
+  if (!expected) return false;
+  const a = Buffer.from(provided, 'utf-8');
+  const b = Buffer.from(expected, 'utf-8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function normalizeRequestedShorts(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 5;
+  return Math.max(1, Math.min(5, Math.round(num)));
+}
+
+export function estimateJobCost(params: {
+  requestedShorts: number;
+  inputMode: 'youtube' | 'upload';
+  durationSec?: number | null;
+  cfg: ReturnType<typeof getEnvConfig>;
+  ceilingOverrideUsd?: number | null;
+}): {
+  estimatedUsd: number;
+  ceilingUsd: number;
+  expectedRuntimeSec: number;
+  exceedsCeiling: boolean;
+} {
+  const { requestedShorts, inputMode, durationSec, cfg, ceilingOverrideUsd } = params;
+  const bootAndFetchSec = inputMode === 'youtube' ? 40 : 25;
+  const discoverySec =
+    durationSec && durationSec <= 120
+      ? 15
+      : durationSec
+      ? Math.min(65, Math.max(20, durationSec * 0.05))
+      : 45;
+  const perShortSec = 18;
+  const expectedRuntimeSec = Math.round(bootAndFetchSec + discoverySec + requestedShorts * perShortSec);
+  const fargateIpUsd = (expectedRuntimeSec / 3600) * FARGATE_HOURLY_TOTAL_USD;
+  const egressUsd = ((requestedShorts * 5.5) / 1024) * EGRESS_PER_GB_USD;
+  const estimatedUsd = Number((fargateIpUsd + BEDROCK_TYPICAL_JOB_USD + egressUsd).toFixed(6));
+
+  const baseCeiling = Math.max(
+    cfg.minJobCostCeilingUsd,
+    requestedShorts * cfg.maxCostPerShortUsd
+  );
+  const ceilingUsd =
+    ceilingOverrideUsd && ceilingOverrideUsd > 0
+      ? Number(Math.min(baseCeiling, ceilingOverrideUsd).toFixed(6))
+      : Number(baseCeiling.toFixed(6));
+
+  return {
+    estimatedUsd,
+    ceilingUsd,
+    expectedRuntimeSec,
+    exceedsCeiling: estimatedUsd > ceilingUsd,
   };
 }
 
@@ -186,7 +269,6 @@ export function compressCookiesForEcs(ytCookiesB64: string): {
   try {
     const rawBuf = Buffer.from(ytCookiesB64, 'base64');
     const gzB64 = zlib.gzipSync(rawBuf).toString('base64');
-    // Stay safely under AWS ECS 8,192-byte total containerOverrides limit
     if (gzB64.length <= 4500) {
       return { mode: 'gzip_env', gzB64 };
     }
@@ -203,17 +285,40 @@ export async function launchFargateTask(params: {
   jobToken: string;
   inputMode: 'youtube' | 'upload';
   youtubeUrl?: string;
+  requestedShorts?: number;
+  costCeilingOverrideUsd?: number | null;
+  simulateOverBudgetStage?: string | null;
 }): Promise<{ taskArn: string; needsCookieStream: boolean }> {
-  const { cfg, ecs, jobId, jobToken, inputMode, youtubeUrl = '' } = params;
+  const {
+    cfg,
+    ecs,
+    jobId,
+    jobToken,
+    inputMode,
+    youtubeUrl = '',
+    requestedShorts = 5,
+    costCeilingOverrideUsd = null,
+    simulateOverBudgetStage = null,
+  } = params;
 
   const envList: Array<{ name: string; value: string }> = [
     { name: 'AWS_REGION', value: cfg.region },
     { name: 'MAX_MONTHLY_JOBS', value: String(cfg.maxMonthlyJobs) },
+    { name: 'MAX_COST_PER_SHORT_USD', value: String(cfg.maxCostPerShortUsd) },
+    { name: 'MIN_JOB_COST_CEILING_USD', value: String(cfg.minJobCostCeilingUsd) },
+    { name: 'REQUESTED_SHORTS', value: String(requestedShorts) },
     { name: 'JOB_ID', value: jobId },
     { name: 'JOB_TOKEN', value: jobToken },
     { name: 'INPUT_MODE', value: inputMode },
     { name: 'YOUTUBE_URL', value: youtubeUrl },
   ];
+
+  if (costCeilingOverrideUsd && costCeilingOverrideUsd > 0) {
+    envList.push({ name: 'COST_CEILING_OVERRIDE_USD', value: String(costCeilingOverrideUsd) });
+  }
+  if (simulateOverBudgetStage) {
+    envList.push({ name: 'SIMULATE_OVER_BUDGET_STAGE', value: simulateOverBudgetStage });
+  }
 
   let needsCookieStream = false;
   if (inputMode === 'youtube' && cfg.ytCookiesB64) {
@@ -258,6 +363,26 @@ export async function launchFargateTask(params: {
     throw new Error(`ECS RunTask failed: ${reason}`);
   }
   return { taskArn, needsCookieStream };
+}
+
+export async function stopFargateTaskSafely(
+  cfg: ReturnType<typeof getEnvConfig>,
+  ecs: ECSClient,
+  taskArn: string,
+  reason: string
+): Promise<void> {
+  if (!taskArn || !cfg.ecsClusterName) return;
+  try {
+    await ecs.send(
+      new StopTaskCommand({
+        cluster: cfg.ecsClusterName,
+        task: taskArn,
+        reason: reason.slice(0, 240),
+      })
+    );
+  } catch {
+    // Best-effort task termination
+  }
 }
 
 export async function describeEniPublicIp(
@@ -400,5 +525,23 @@ export function recordCostAudit(data: LiveJobStatus, session: LiveSession): void
   if (data.cost_audit && !session.costLogged) {
     session.costLogged = true;
     costMetrics.push({ ...data.cost_audit, job_id: session.jobId });
+    console.info(
+      '[COST_AUDIT]',
+      JSON.stringify({
+        job_id: session.jobId,
+        requested_shorts: data.cost_audit.requested_shorts,
+        generated_shorts: data.cost_audit.generated_shorts,
+        worker_startup_sec: data.cost_audit.worker_startup_sec,
+        processing_duration_sec: data.cost_audit.processing_duration_sec,
+        fargate_usd: data.cost_audit.fargate_usd,
+        bedrock_usd: data.cost_audit.bedrock_usd,
+        egress_est_usd: data.cost_audit.egress_est_usd,
+        total_usd: data.cost_audit.total_usd,
+        cost_ceiling_usd: data.cost_audit.cost_ceiling_usd,
+        cost_guard_triggered: data.cost_audit.cost_guard_triggered,
+        cost_guard_reason: data.cost_audit.cost_guard_reason,
+        cleanup_completed: data.cost_audit.cleanup_completed,
+      })
+    );
   }
 }

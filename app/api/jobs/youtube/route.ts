@@ -2,12 +2,15 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   enforceAllGuards,
+  estimateJobCost,
   getEnvConfig,
   getMissingEnvVars,
   incrementMonthlyCount,
+  isAuthorizedCostTestRequest,
   launchFargateTask,
   liveJobs,
   makeEcsClient,
+  normalizeRequestedShorts,
   validateYoutubeUrl,
 } from '@/src/lib/clipforge-aws';
 
@@ -16,9 +19,14 @@ export const maxDuration = 120;
 
 export async function POST(request: Request) {
   try {
-    let body: { url?: string } = {};
+    let body: {
+      url?: string;
+      requested_shorts?: number;
+      test_ceiling_usd?: number;
+      simulate_over_budget_stage?: string;
+    } = {};
     try {
-      body = (await request.json()) as { url?: string };
+      body = (await request.json()) as typeof body;
     } catch {
       return NextResponse.json({ detail: 'Invalid JSON request body.' }, { status: 400 });
     }
@@ -36,12 +44,43 @@ export async function POST(request: Request) {
       return NextResponse.json({ detail: msg }, { status: 400 });
     }
 
+    const requestedShorts = normalizeRequestedShorts(body.requested_shorts);
     const cfg = getEnvConfig();
     const missing = getMissingEnvVars(cfg);
     if (missing.length > 0) {
       return NextResponse.json(
         { detail: `Server missing required AWS configuration: ${missing.join(', ')}` },
         { status: 503 }
+      );
+    }
+
+    const authorizedTest = isAuthorizedCostTestRequest(request, cfg);
+    const ceilingOverrideUsd =
+      authorizedTest && typeof body.test_ceiling_usd === 'number' && body.test_ceiling_usd > 0
+        ? body.test_ceiling_usd
+        : null;
+    const simulateStage =
+      authorizedTest && typeof body.simulate_over_budget_stage === 'string'
+        ? body.simulate_over_budget_stage.trim().slice(0, 40)
+        : null;
+
+    // Pre-flight cost estimation BEFORE launching ECS Fargate
+    const costPlan = estimateJobCost({
+      requestedShorts,
+      inputMode: 'youtube',
+      cfg,
+      ceilingOverrideUsd,
+    });
+    if (costPlan.exceedsCeiling) {
+      return NextResponse.json(
+        {
+          detail:
+            'Processing could not be started due to a temporary processing cost limit. No credits were charged.',
+          credits_refund_ratio: 1.0,
+          cost_estimate_usd: costPlan.estimatedUsd,
+          cost_ceiling_usd: costPlan.ceilingUsd,
+        },
+        { status: 429 }
       );
     }
 
@@ -65,6 +104,9 @@ export async function POST(request: Request) {
       jobToken,
       inputMode: 'youtube',
       youtubeUrl: canonicalUrl,
+      requestedShorts,
+      costCeilingOverrideUsd: ceilingOverrideUsd,
+      simulateOverBudgetStage: simulateStage,
     });
 
     liveJobs.set(jobId, {
@@ -73,6 +115,10 @@ export async function POST(request: Request) {
       taskArn,
       publicIp: null,
       inputMode: 'youtube',
+      requestedShorts,
+      costEstimateUsd: costPlan.estimatedUsd,
+      costCeilingUsd: costPlan.ceilingUsd,
+      startedAtMs: Date.now(),
       stage: 'ecs_provisioning',
       wiped: false,
       costLogged: false,
@@ -82,7 +128,12 @@ export async function POST(request: Request) {
     return NextResponse.json({
       job_id: jobId,
       stage: 'ecs_provisioning',
-      message: 'Launched ephemeral ARM64 AWS Fargate container. Downloading YouTube stream...',
+      requested_shorts: requestedShorts,
+      cost_estimate_usd: costPlan.estimatedUsd,
+      cost_ceiling_usd: costPlan.ceilingUsd,
+      message: `Launched ephemeral ARM64 Fargate worker for up to ${requestedShorts} Short${
+        requestedShorts === 1 ? '' : 's'
+      }...`,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unexpected server error starting YouTube job.';

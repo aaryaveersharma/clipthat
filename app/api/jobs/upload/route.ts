@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { NextResponse } from 'next/server';
 import {
   enforceAllGuards,
+  estimateJobCost,
   getEnvConfig,
   getMissingEnvVars,
   getTmpFreeBytes,
@@ -16,6 +17,7 @@ import {
   makeEcsClient,
   MAX_VIDEO_DURATION_SEC,
   MIN_FREE_BYTES,
+  normalizeRequestedShorts,
   waitForWorkerReady,
 } from '@/src/lib/clipforge-aws';
 
@@ -68,6 +70,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ detail: 'Please attach an .mp4 or .mov file.' }, { status: 400 });
     }
 
+    const requestedShorts = normalizeRequestedShorts(formData.get('requested_shorts'));
+
     const ext = path.extname(uploaded.name || '').toLowerCase();
     if (ext !== '.mp4' && ext !== '.mov') {
       return NextResponse.json(
@@ -104,6 +108,25 @@ export async function POST(request: Request) {
       );
     }
 
+    const costPlan = estimateJobCost({
+      requestedShorts,
+      inputMode: 'upload',
+      durationSec: probedDuration,
+      cfg,
+    });
+    if (costPlan.exceedsCeiling) {
+      return NextResponse.json(
+        {
+          detail:
+            'Processing could not be started due to a temporary processing cost limit. No credits were charged.',
+          credits_refund_ratio: 1.0,
+          cost_estimate_usd: costPlan.estimatedUsd,
+          cost_ceiling_usd: costPlan.ceilingUsd,
+        },
+        { status: 429 }
+      );
+    }
+
     incrementMonthlyCount(cfg.maxMonthlyJobs);
 
     const { taskArn } = await launchFargateTask({
@@ -112,6 +135,7 @@ export async function POST(request: Request) {
       jobId,
       jobToken,
       inputMode: 'upload',
+      requestedShorts,
     });
 
     liveJobs.set(jobId, {
@@ -120,6 +144,10 @@ export async function POST(request: Request) {
       taskArn,
       publicIp: null,
       inputMode: 'upload',
+      requestedShorts,
+      costEstimateUsd: costPlan.estimatedUsd,
+      costCeilingUsd: costPlan.ceilingUsd,
+      startedAtMs: Date.now(),
       stage: 'ecs_provisioning',
       wiped: false,
       costLogged: false,
@@ -157,6 +185,9 @@ export async function POST(request: Request) {
     return NextResponse.json({
       job_id: jobId,
       stage: 'uploaded',
+      requested_shorts: requestedShorts,
+      cost_estimate_usd: costPlan.estimatedUsd,
+      cost_ceiling_usd: costPlan.ceilingUsd,
       message: 'Uploaded cleanly to ephemeral Fargate disk. Extracting speech and hooks...',
     });
   } catch (err) {
