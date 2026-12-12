@@ -24,11 +24,11 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'ClipForge — Turn long form videos into viral shorts',
+  title: 'ClipThat — Turn long form videos into viral shorts',
   description:
     'Turn long-form YouTube videos and recordings into captioned vertical shorts automatically.',
   openGraph: {
-    title: 'ClipForge — Turn long form videos into viral shorts',
+    title: 'ClipThat — Turn long form videos into viral shorts',
     description:
       'Turn long-form YouTube videos and recordings into captioned vertical shorts automatically.',
   },
@@ -44,7 +44,7 @@ export default function RootLayout({
       lang="en"
       className={`${plusJakarta.variable} ${dmSans.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="min-h-screen bg-[#8E9B63] text-[#141A12] antialiased selection:bg-[#141A12]/15 selection:text-[#141A12]">
+      <body className="min-h-screen bg-[#3378E6] text-[#141A12] antialiased selection:bg-[#141A12]/15 selection:text-[#141A12]">
         {children}
       </body>
     </html>

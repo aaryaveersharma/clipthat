@@ -1,21 +1,21 @@
 @import "tailwindcss";
 
 :root {
-  --bg-sandy-top: #d8c882;
-  --bg-warm-beige: #cfc8a1;
-  --bg-sage-green: #6e8f5b;
-  --accent-blue: #4682ec;
+  --bg-sandy-top: #dfd495;
+  --bg-sage-mid: #6d8e56;
+  --bg-sage-deep: #5e7e49;
+  --accent-blue: #3378e6;
   --ink-dark: #141a12;
   --surface-ivory: #f4f0e7;
 }
 
 html,
 body {
-  background-color: #7d925c;
+  background-color: #3378e6;
   color: var(--ink-dark);
   font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
-  overflow-x: hidden;
-  scroll-behavior: smooth;
+  overflow-x: clip;
+  -webkit-overflow-scrolling: touch;
 }
 
 .font-display {
@@ -26,102 +26,82 @@ body {
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
-/* Continuous organic sandy-yellow -> warm beige -> muted natural green drift */
-@keyframes sandy-cloud-one {
-  0%,
-  100% {
-    transform: translate3d(-6%, -3%, 0) scale(1);
-    opacity: 0.85;
-  }
-  50% {
-    transform: translate3d(8%, 6%, 0) scale(1.1);
-    opacity: 0.65;
-  }
-}
-
-@keyframes sandy-cloud-two {
-  0%,
-  100% {
-    transform: translate3d(6%, 4%, 0) scale(1.06);
-    opacity: 0.6;
-  }
-  50% {
-    transform: translate3d(-7%, -5%, 0) scale(0.96);
-    opacity: 0.88;
-  }
-}
-
-@keyframes blue-pool-drift {
-  0%,
-  100% {
-    transform: translate3d(-3%, 0%, 0) scale(1);
-    opacity: 0.78;
-  }
-  50% {
-    transform: translate3d(4%, -4%, 0) scale(1.07);
-    opacity: 0.95;
-  }
-}
-
-@keyframes slide-line-progress {
-  0% {
-    transform: scaleX(0);
-  }
-  100% {
-    transform: scaleX(1);
-  }
-}
-
+/* Continuous diagonal sandy-yellow -> organic sage-green canvas:
+   Hero immediately displays both warm sandy yellow (top-left/upper) and sage green (right/center),
+   transitioning cleanly after the URL input into consistent muted sage green all the way down. */
 .sandy-canvas-base {
-  background: linear-gradient(
-    180deg,
-    #d2c27a 0%,
-    #cbbd88 18%,
-    #9ba976 38%,
-    #688856 58%,
-    #96a572 78%,
-    #cfbf7a 100%
+  background-color: #62824d;
+  background-image:
+    radial-gradient(
+      95% 460px at 14% 0%,
+      rgba(232, 219, 152, 0.94) 0%,
+      rgba(218, 210, 148, 0.62) 44%,
+      rgba(122, 154, 96, 0.08) 78%,
+      transparent 100%
+    ),
+    radial-gradient(
+      85% 420px at 88% 180px,
+      rgba(104, 142, 82, 0.85) 0%,
+      rgba(94, 128, 74, 0.45) 55%,
+      transparent 100%
+    ),
+    linear-gradient(
+      180deg,
+      #d8cf96 0px,
+      #b2bd7f 260px,
+      #789860 520px,
+      #63834e 760px,
+      #60804b 100%
+    );
+}
+
+/* Lightweight GPU-only subtle atmospheric drift inside the hero (zero blur filters) */
+@keyframes hero-ambient-drift {
+  0%,
+  100% {
+    transform: translate3d(-2%, -1%, 0) scale(1);
+    opacity: 0.52;
+  }
+  50% {
+    transform: translate3d(3%, 2%, 0) scale(1.04);
+    opacity: 0.72;
+  }
+}
+
+.hero-ambient-layer {
+  background: radial-gradient(
+    70% 65% at 24% 22%,
+    rgba(236, 224, 156, 0.48) 0%,
+    rgba(130, 162, 102, 0.14) 55%,
+    transparent 85%
   );
-}
-
-.sandy-orb-a {
-  animation: sandy-cloud-one 30s ease-in-out infinite;
+  animation: hero-ambient-drift 22s ease-in-out infinite;
   will-change: transform, opacity;
+  pointer-events: none;
 }
 
-.sandy-orb-b {
-  animation: sandy-cloud-two 36s ease-in-out infinite;
-  will-change: transform, opacity;
-}
-
-.blue-pool-orb {
-  animation: blue-pool-drift 26s ease-in-out infinite;
-  will-change: transform, opacity;
-}
-
+/* Pre-rendered lossless sand/film grain PNG — zero SVG filter shader cost */
 .grain-texture {
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+  background-image: url('/assets/grain-tile.png');
   background-repeat: repeat;
-  background-size: 220px 220px;
+  background-size: 256px 256px;
 }
 
-.slide-progress-active {
-  transform-origin: left center;
-  animation-name: slide-line-progress;
-  animation-timing-function: linear;
-  animation-fill-mode: forwards;
-  will-change: transform;
-}
-
-.slide-progress-paused {
-  animation-play-state: paused;
+/* Lightweight desktop wheel card angle helpers */
+@media (min-width: 768px) {
+  .wheel-card-left {
+    transform: rotate(-1.5deg);
+  }
+  .wheel-card-center {
+    transform: translateY(34px);
+  }
+  .wheel-card-right {
+    transform: rotate(1.5deg);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sandy-orb-a,
-  .sandy-orb-b,
-  .blue-pool-orb,
-  .slide-progress-active {
+  .hero-ambient-layer {
     animation: none !important;
   }
 }
