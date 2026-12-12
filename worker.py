@@ -306,7 +306,7 @@ def _find_downloaded_vtt() -> Optional[str]:
     return candidates[0]
 
 
-def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tuple[str, float, Optional[str]]:
+def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tuple[str, float]:
     _update_state(stage="downloading_video", message="Downloading stream via fast single-pass yt-dlp...")
     output_mp4 = os.path.join(JOB_DIR, "source.mp4")
 
@@ -317,12 +317,6 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
             "--no-warnings",
             "--concurrent-fragments",
             "4",
-            "--write-subs",
-            "--write-auto-subs",
-            "--sub-langs",
-            "en.*,en,hi,es",
-            "--sub-format",
-            "vtt",
             "--match-filter",
             f"duration <= {MAX_VIDEO_DURATION_SEC}",
             "-f",
@@ -370,8 +364,34 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
     if actual_duration > MAX_VIDEO_DURATION_SEC:
         raise ValueError("Please upload a video 30 minutes or shorter.")
     _update_state(duration_sec=actual_duration)
-    vtt_path = _find_downloaded_vtt()
-    return output_mp4, actual_duration, vtt_path
+    return output_mp4, actual_duration
+
+
+def _try_fetch_vtt(canonical_url: str, cookies_file: Optional[str]) -> Optional[str]:
+    """Best-effort 5s check for primary English VTT captions; silently falls back to fast tiny Whisper on 429/miss."""
+    try:
+        sub_tmpl = os.path.join(JOB_DIR, "subs.%(ext)s")
+        cmd = [
+            "yt-dlp",
+            "--no-playlist",
+            "--no-warnings",
+            "--skip-download",
+            "--write-subs",
+            "--write-auto-subs",
+            "--sub-langs",
+            "en,en-orig",
+            "--sub-format",
+            "vtt",
+            "-o",
+            sub_tmpl,
+        ]
+        if cookies_file and os.path.exists(cookies_file):
+            cmd.extend(["--cookies", cookies_file])
+        cmd.append(canonical_url)
+        subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5)
+        return _find_downloaded_vtt()
+    except Exception:
+        return None
 
 
 def _vtt_ts_to_sec(raw_ts: str) -> float:
@@ -977,14 +997,14 @@ def _run_pipeline() -> None:
         # Preload faster-whisper 'base' in background while downloading video
         _start_whisper_preload()
 
-        vtt_path: Optional[str] = None
+        canonical_yt_url: Optional[str] = None
         if INPUT_MODE == "youtube":
-            canonical_url = _validate_youtube_url(YOUTUBE_URL)
+            canonical_yt_url = _validate_youtube_url(YOUTUBE_URL)
             if WAIT_FOR_COOKIES and not YT_COOKIES_GZ_B64 and not YT_COOKIES_B64:
                 _update_state(stage="downloading_video", message="Syncing session cookies...")
                 cookies_ready_event.wait(timeout=15)
             cookies_file = _decode_cookies()
-            source_path, duration, vtt_path = _fetch_youtube_video(canonical_url, cookies_file)
+            source_path, duration = _fetch_youtube_video(canonical_yt_url, cookies_file)
         else:
             upload_ready_event.wait(timeout=300)
             source_path = os.path.join(JOB_DIR, "input.mp4")
@@ -1008,8 +1028,9 @@ def _run_pipeline() -> None:
             for clip in hooks:
                 words_by_clip[clip["index"]] = words
         else:
-            # Stage 1: Instant VTT parsing if available, else fast 'tiny' discovery scan
+            # Stage 1: Best-effort 5s VTT fetch if YouTube, else fast 'tiny' discovery scan
             discovery_words: List[Dict[str, Any]] = []
+            vtt_path = _try_fetch_vtt(canonical_yt_url, cookies_file) if canonical_yt_url else None
             if vtt_path:
                 _update_state(stage="transcribing", message="Reading YouTube subtitles for instant highlight discovery...")
                 discovery_words = _parse_vtt_words(vtt_path)
