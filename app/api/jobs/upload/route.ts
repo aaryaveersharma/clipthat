@@ -20,6 +20,8 @@ import {
   normalizeRequestedShorts,
   waitForWorkerReady,
 } from '@/src/lib/clipforge-aws';
+import { getPostReadyRetentionSeconds } from '@/src/shared/clipthat-config';
+import { getAuthenticatedUser } from '@/src/lib/clipthat-store';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -48,6 +50,13 @@ async function probeDurationIfAvailable(filePath: string): Promise<number | null
 export async function POST(request: Request) {
   let tempPath = '';
   try {
+    const authUser = getAuthenticatedUser(request);
+    if (!authUser) {
+      return NextResponse.json(
+        { detail: 'Please sign in to start generating Shorts.' },
+        { status: 401 }
+      );
+    }
     const cfg = getEnvConfig();
     const missing = getMissingEnvVars(cfg);
     if (missing.length > 0) {
@@ -139,8 +148,10 @@ export async function POST(request: Request) {
     });
 
     const now = Date.now();
+    const retentionSeconds = getPostReadyRetentionSeconds();
     liveJobs.set(jobId, {
       jobId,
+      userId: authUser.id,
       jobToken,
       taskArn,
       publicIp: null,
@@ -150,6 +161,7 @@ export async function POST(request: Request) {
       costCeilingUsd: costPlan.ceilingUsd,
       startedAtMs: now,
       lastHeartbeatMs: now,
+      retentionSeconds,
       stage: 'ecs_provisioning',
       wiped: false,
       costLogged: false,

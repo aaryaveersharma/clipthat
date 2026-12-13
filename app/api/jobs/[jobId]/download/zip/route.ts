@@ -14,7 +14,14 @@ export async function GET(
     if (!session || !session.publicIp || session.wiped) {
       return NextResponse.json(
         { detail: 'Shorts bundle has expired or already been wiped.' },
-        { status: 404 }
+        { status: 410 }
+      );
+    }
+    if (session.expiresAtMs && Date.now() >= session.expiresAtMs) {
+      await triggerFargateWipe(jobId, 'Retention window expired prior to ZIP download');
+      return NextResponse.json(
+        { detail: 'The 5-minute temporary download window has expired.' },
+        { status: 410 }
       );
     }
 
@@ -25,7 +32,7 @@ export async function GET(
     if (!upstream.ok || !upstream.body) {
       return NextResponse.json(
         { detail: 'ZIP bundle is not ready yet or was deleted.' },
-        { status: upstream.status || 404 }
+        { status: upstream.status || 410 }
       );
     }
 
@@ -35,7 +42,6 @@ export async function GET(
         const { done, value } = await reader.read();
         if (done) {
           controller.close();
-          void triggerFargateWipe(jobId);
           return;
         }
         controller.enqueue(value);

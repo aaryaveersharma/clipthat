@@ -9,6 +9,16 @@ export interface ShortClipInfo {
   size_bytes?: number;
 }
 
+export interface SubtitleCustomization {
+  fontFamily: string;
+  textColor: string; // #RRGGBB
+  outlineColor: string; // #RRGGBB
+  position: 'bottom' | 'middle' | 'top';
+  size: 'compact' | 'standard' | 'large';
+  bgBox: boolean;
+  subjectTracking: boolean;
+}
+
 export interface CostAudit {
   requested_shorts: number;
   generated_shorts: number;
@@ -63,6 +73,101 @@ export interface LiveJobStatus {
   credits_refund_ratio?: number;
   cost_audit?: CostAudit | null;
   self_destruct_remaining_sec?: number | null;
+  retention_seconds?: number;
+  ready_at_ms?: number | null;
+  expires_at_ms?: number | null;
+  expired?: boolean;
+  subtitle_settings?: SubtitleCustomization;
+}
+
+export interface PublicUserProfile {
+  id: string;
+  name: string;
+  email: string;
+  provider: 'email' | 'google';
+  avatarUrl: string | null;
+  purchasedTokens: number;
+  promoCredits: number;
+  totalTokens: number;
+  purchasedMillitokens: number;
+  promoMillitokens: number;
+  totalMillitokens: number;
+  preferences: {
+    defaultShorts: number;
+    subtitleSettings: SubtitleCustomization;
+  };
+  clipperHub: {
+    registered: boolean;
+    pageName: string | null;
+    platform: string | null;
+    handleOrUrl: string | null;
+    hubToken: string | null;
+    status: 'active' | 'revoked' | null;
+    totalPromoAwarded: number;
+    maxPromoAllowance: number;
+    submissionsCount: number;
+  };
+  createdAt: string;
+}
+
+export interface TokenLedgerEntry {
+  id: string;
+  userId: string;
+  jobId: string | null;
+  kind:
+    | 'generation_deduct'
+    | 'generation_refund'
+    | 'promo_grant'
+    | 'purchase_credit';
+  deltaMillitokens: number;
+  balanceAfterMillitokens: number;
+  note: string;
+  createdAt: string;
+}
+
+export interface GenerationHistoryRecord {
+  jobId: string;
+  userId: string;
+  youtubeUrl: string;
+  requestedShorts: number;
+  generatedShorts: number;
+  tokensChargedMillitokens: number;
+  tokensRefundedMillitokens: number;
+  subtitleSettings: SubtitleCustomization;
+  status: 'processing' | 'completed' | 'failed' | 'cancelled' | 'expired';
+  stage: string;
+  message: string;
+  clips: ShortClipInfo[];
+  zipReady: boolean;
+  createdAt: string;
+  readyAt: string | null;
+  expiresAt: string | null;
+  expiredAt: string | null;
+  retentionSeconds: number;
+}
+
+export interface ClipperSubmissionRecord {
+  id: string;
+  postUrl: string;
+  platform: string;
+  note: string;
+  hasPromoEndingDeclared: boolean;
+  status: 'pending_manual_verification' | 'verified' | 'rejected';
+  creditsAwarded: number;
+  submittedAt: string;
+}
+
+export interface ClipperHubRecord {
+  userId: string;
+  pageName: string;
+  platform: string;
+  handleOrUrl: string;
+  hubToken: string;
+  status: 'active' | 'revoked';
+  initialPromoGranted: boolean;
+  totalPromoAwarded: number;
+  submissions: ClipperSubmissionRecord[];
+  registeredAt: string;
 }
 
 export interface AdminHealthResponse {

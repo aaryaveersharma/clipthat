@@ -55,6 +55,48 @@ body {
     );
 }
 
+/* Buy Tokens: Green-only muted sage canvas with organic sand variation (NO yellow blend) */
+.sandy-green-only-canvas {
+  background-color: #60804b;
+  background-image:
+    radial-gradient(
+      80% 420px at 18% 12%,
+      rgba(116, 150, 92, 0.72) 0%,
+      transparent 70%
+    ),
+    radial-gradient(
+      75% 460px at 86% 78%,
+      rgba(82, 114, 63, 0.75) 0%,
+      transparent 75%
+    ),
+    linear-gradient(180deg, #688953 0%, #60804b 55%, #557442 100%);
+}
+
+/* Clipper Hub: RevealFooter-inspired sandy blue transitioning cleanly into crisp white */
+.sandy-blue-white-canvas {
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(
+      75% 420px at 15% 6%,
+      rgba(28, 110, 240, 0.88) 0%,
+      transparent 65%
+    ),
+    radial-gradient(
+      70% 380px at 88% 18%,
+      rgba(186, 212, 255, 0.65) 0%,
+      transparent 70%
+    ),
+    linear-gradient(
+      180deg,
+      #2b74e4 0px,
+      #4e8bf4 210px,
+      #9bbcf9 380px,
+      #eef4ff 520px,
+      #ffffff 660px,
+      #ffffff 100%
+    );
+}
+
 /* Lightweight GPU-only subtle atmospheric drift inside the hero (zero blur filters) */
 @keyframes hero-ambient-drift {
   0%,

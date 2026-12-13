@@ -28,11 +28,12 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
 import zipfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlparse
 
 import boto3
@@ -70,13 +71,45 @@ MAX_VIDEO_DURATION_SEC = 1800  # 30 minutes hard gatekeeper
 SHORT_SINGLE_PASS_LIMIT_SEC = 120.0
 HARD_DISCOVERY_BUDGET_SEC = 65.0
 MAX_DISCOVERY_SAFETY_SEC = 90.0
-MAX_ACTIVE_PROCESSING_SEC = 480.0  # Hard 8-minute runtime guard prevents 40+ min runaway tasks
+MAX_ACTIVE_PROCESSING_SEC = 480.0  # Hard 8-minute runtime guard prevents runaway tasks
 MAX_BEDROCK_CALLS_PER_JOB = 2
 MIN_SPEECH_WORDS = 40
-SELF_DESTRUCT_SECONDS = 240  # 4 minutes max post-ready idle window
-POST_ZIP_GRACE_SECONDS = 75  # Tightens idle window to 75s once full ZIP bundle finishes downloading
+
+try:
+    POST_READY_RETENTION_SECONDS = max(
+        30, min(3600, int(os.environ.get("POST_READY_RETENTION_SECONDS", "300").strip() or "300"))
+    )
+except ValueError:
+    POST_READY_RETENTION_SECONDS = 300
+
+SELF_DESTRUCT_SECONDS = POST_READY_RETENTION_SECONDS  # Central 5-minute temporary post-ready retention cap
 COOKIES_PATH = "/tmp/cookies.txt"
 ALLOWED_YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
+
+VERIFIED_SUBTITLE_FONTS = {
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Liberation Sans Narrow",
+    "Liberation Serif",
+    "DejaVu Serif",
+    "JetBrains Mono",
+}
+
+SUBTITLE_FONT = (
+    os.environ.get("SUBTITLE_FONT", "DejaVu Sans").strip()
+    if os.environ.get("SUBTITLE_FONT", "DejaVu Sans").strip() in VERIFIED_SUBTITLE_FONTS
+    else "DejaVu Sans"
+)
+SUBTITLE_COLOR = os.environ.get("SUBTITLE_COLOR", "#FFFFFF").strip()
+SUBTITLE_OUTLINE_COLOR = os.environ.get("SUBTITLE_OUTLINE_COLOR", "#000000").strip()
+SUBTITLE_POSITION = os.environ.get("SUBTITLE_POSITION", "bottom").strip().lower()
+if SUBTITLE_POSITION not in {"top", "middle", "bottom"}:
+    SUBTITLE_POSITION = "bottom"
+SUBTITLE_SIZE = os.environ.get("SUBTITLE_SIZE", "standard").strip().lower()
+if SUBTITLE_SIZE not in {"compact", "standard", "large"}:
+    SUBTITLE_SIZE = "standard"
+SUBTITLE_BG_BOX = os.environ.get("SUBTITLE_BG_BOX", "0").strip() == "1"
+SUBJECT_TRACKING = os.environ.get("SUBJECT_TRACKING", "1").strip() != "0"
 
 JOB_START_TS = time.monotonic()
 
@@ -137,6 +170,9 @@ if not JOB_DIR.startswith(TMP_ROOT + os.sep):
 os.makedirs(JOB_DIR, exist_ok=True)
 
 state_lock = threading.Lock()
+subproc_lock = threading.Lock()
+active_subprocesses: Set[subprocess.Popen[Any]] = set()
+cancelled_event = threading.Event()
 upload_ready_event = threading.Event()
 cookies_ready_event = threading.Event()
 streamed_cookies_b64: Optional[str] = None
@@ -366,20 +402,78 @@ def _log_cost_audit(audit: Dict[str, Any], duration_sec: float = 0.0) -> None:
     )
 
 
-def _shutdown_after_delay(delay_sec: float = 0.5) -> None:
+def _kill_all_active_subprocesses() -> None:
+    with subproc_lock:
+        procs = list(active_subprocesses)
+    for proc in procs:
+        try:
+            pgid = os.getpgid(proc.pid)
+            os.killpg(pgid, signal.SIGTERM)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+    time.sleep(0.25)
+    for proc in procs:
+        try:
+            if proc.poll() is None:
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
+def _run_tracked_subprocess(
+    cmd: List[str], timeout: Optional[float] = None, text: bool = False
+) -> subprocess.CompletedProcess[Any]:
+    if cancelled_event.is_set():
+        raise RuntimeError("Job was cancelled.")
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=text,
+        start_new_session=True,
+    )
+    with subproc_lock:
+        active_subprocesses.add(proc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            proc.kill()
+        out, err = proc.communicate()
+        raise
+    finally:
+        with subproc_lock:
+            active_subprocesses.discard(proc)
+
+
+def _shutdown_after_delay(delay_sec: float = 0.5, force_hard_limit: bool = False) -> None:
     def _exit() -> None:
         time.sleep(delay_sec)
-        while True:
-            with state_lock:
-                busy = active_downloads > 0
-            if not busy:
-                break
-            time.sleep(1.0)
+        if not force_hard_limit:
+            wait_start = time.monotonic()
+            while time.monotonic() - wait_start < 4.0:
+                with state_lock:
+                    busy = active_downloads > 0
+                if not busy:
+                    break
+                time.sleep(0.5)
+        _kill_all_active_subprocesses()
         cleanup_job_files()
         final_audit = cost_tracker.snapshot()
         _update_state(
             wiped=True,
             stage="wiped",
+            zip_ready=False,
             message="Workspace wiped and container stopped.",
             cost_audit=final_audit,
         )
@@ -390,27 +484,43 @@ def _shutdown_after_delay(delay_sec: float = 0.5) -> None:
     threading.Thread(target=_exit, daemon=True).start()
 
 
-def _start_self_destruct_watchdog(seconds: int = SELF_DESTRUCT_SECONDS) -> None:
+def _start_self_destruct_watchdog(seconds: int = POST_READY_RETENTION_SECONDS) -> None:
     global self_destruct_deadline
     with state_lock:
         self_destruct_deadline = time.monotonic() + seconds
 
     def _watch() -> None:
         while True:
-            time.sleep(2.0)
+            time.sleep(1.0)
             with state_lock:
                 deadline = self_destruct_deadline
                 wiped = job_state.get("wiped", False)
-                busy = active_downloads > 0
             if wiped:
                 return
-            if deadline is not None and time.monotonic() >= deadline and not busy:
+            if deadline is not None and time.monotonic() >= deadline:
+                # Absolute hard limit: mark wiped immediately even if downloads/polling are active,
+                # allow up to 2s grace for a flushing socket, then terminate subprocesses and exit.
+                _update_state(
+                    wiped=True,
+                    stage="wiped",
+                    zip_ready=False,
+                    self_destruct_remaining_sec=0,
+                    message=f"Temporary {seconds}s retention window expired. Removing output files.",
+                )
+                grace_start = time.monotonic()
+                while time.monotonic() - grace_start < 2.0:
+                    with state_lock:
+                        busy = active_downloads > 0
+                    if not busy:
+                        break
+                    time.sleep(0.4)
                 logger.info(
-                    "Self-destruct timer (%ss) expired for job %s. Wiping /tmp/%s and exiting.",
+                    "[RETENTION_EXPIRED] Hard limit (%ss) expired for job %s. Wiping /tmp/%s, stopping subprocesses, and exiting.",
                     seconds,
                     JOB_ID,
                     JOB_ID,
                 )
+                _kill_all_active_subprocesses()
                 cleanup_job_files()
                 final_audit = cost_tracker.snapshot()
                 _log_cost_audit(final_audit)
@@ -567,7 +677,7 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
         if cookies_file and os.path.exists(cookies_file):
             cmd.extend(["--cookies", cookies_file])
         cmd.append(canonical_url)
-        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
+        return _run_tracked_subprocess(cmd, timeout=300, text=True)
 
     def _has_valid_video(path: str) -> bool:
         if not os.path.exists(path) or os.path.getsize(path) < 10240:
@@ -623,7 +733,7 @@ def _try_fetch_vtt(canonical_url: str, cookies_file: Optional[str]) -> Optional[
         if cookies_file and os.path.exists(cookies_file):
             cmd.extend(["--cookies", cookies_file])
         cmd.append(canonical_url)
-        subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5)
+        subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10)
         return _find_downloaded_vtt()
     except Exception:
         return None
@@ -732,7 +842,9 @@ def _extract_audio_wav(
             audio_wav,
         ]
     )
-    subprocess.run(cmd, capture_output=True, check=True)
+    proc = _run_tracked_subprocess(cmd, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg audio extract error: {(proc.stderr or '')[-240:]}")
 
 
 def _segments_to_words(segments: Any, offset_sec: float = 0.0) -> List[Dict[str, Any]]:
@@ -1141,14 +1253,46 @@ def _ass_ts(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
+def _hex_to_ass_bgr(hex_str: str, fallback: str = "&H00FFFFFF") -> str:
+    clean = (hex_str or "").strip().lstrip("#").upper()
+    if not re.fullmatch(r"[0-9A-F]{6}", clean):
+        return fallback
+    rr, gg, bb = clean[0:2], clean[2:4], clean[4:6]
+    return f"&H00{bb}{gg}{rr}"
+
+
 def _write_ass_subtitles(
-    words: List[Dict[str, Any]], start_sec: float, end_sec: float, ass_path: str
+    words: List[Dict[str, Any]],
+    start_sec: float,
+    end_sec: float,
+    ass_path: str,
+    subtitle_font: Optional[str] = None,
+    subtitle_color: Optional[str] = None,
+    outline_color: Optional[str] = None,
+    position: Optional[str] = None,
+    size: Optional[str] = None,
+    bg_box: Optional[bool] = None,
 ) -> bool:
     clip_words = [
         w for w in words if w["end"] >= start_sec and w["start"] <= end_sec
     ]
     if not clip_words:
         return False
+
+    chosen_font = subtitle_font if subtitle_font in VERIFIED_SUBTITLE_FONTS else SUBTITLE_FONT
+    primary_ass = _hex_to_ass_bgr(subtitle_color or SUBTITLE_COLOR, "&H00FFFFFF")
+    outline_ass = _hex_to_ass_bgr(outline_color or SUBTITLE_OUTLINE_COLOR, "&H00000000")
+    pos = (position or SUBTITLE_POSITION).lower()
+    sz_key = (size or SUBTITLE_SIZE).lower()
+    use_box = SUBTITLE_BG_BOX if bg_box is None else bool(bg_box)
+
+    font_size = 54 if sz_key == "compact" else (74 if sz_key == "large" else 64)
+    alignment = 8 if pos == "top" else (5 if pos == "middle" else 2)
+    margin_v = 220 if pos == "top" else (0 if pos == "middle" else 260)
+    border_style = 3 if use_box else 1
+    back_colour = "&HC8000000" if use_box else "&H80000000"
+    outline_width = 12 if use_box else 4
+    shadow_depth = 0 if use_box else 2
 
     header = (
         "[Script Info]\n"
@@ -1160,8 +1304,8 @@ def _write_ass_subtitles(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        "Style: ShortsBold,DejaVu Sans,64,&H00FFFFFF,&H0000D7FF,&H00000000,&H80000000,"
-        "-1,0,0,0,100,100,0,0,1,4,2,2,60,60,280,1\n\n"
+        f"Style: ShortsBold,{chosen_font},{font_size},{primary_ass},&H0000D7FF,{outline_ass},{back_colour},"
+        f"-1,0,0,0,100,100,0,0,{border_style},{outline_width},{shadow_depth},{alignment},64,64,{margin_v},1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
@@ -1187,6 +1331,267 @@ def _write_ass_subtitles(
     return True
 
 
+def _probe_video_dimensions(media_path: str) -> Tuple[int, int]:
+    out = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=s=x:p=0",
+            media_path,
+        ],
+        text=True,
+    ).strip()
+    parts = out.split("x")
+    if len(parts) == 2:
+        return max(2, int(parts[0])), max(2, int(parts[1]))
+    return 1280, 720
+
+
+def _build_piecewise_crop_x_expr(samples: List[Tuple[float, float]]) -> str:
+    """Builds a compact FFmpeg per-frame linear interpolation expression clipped inside bounds."""
+    if not samples:
+        return "(iw-1080)/2"
+    # Compress monotonic / near-stationary intermediate points so FFmpeg filtergraph stays lean
+    reduced: List[Tuple[float, float]] = [samples[0]]
+    for pt in samples[1:-1]:
+        prev_t, prev_x = reduced[-1]
+        if abs(pt[1] - prev_x) >= 10.0 or (pt[0] - prev_t) >= 2.5:
+            reduced.append(pt)
+    if len(samples) > 1:
+        reduced.append(samples[-1])
+
+    if len(reduced) == 1 or max(abs(p[1] - reduced[0][1]) for p in reduced) < 6.0:
+        fixed_x = int(round(reduced[0][1]))
+        return f"clip({fixed_x},0,iw-1080)"
+
+    expr = f"{reduced[-1][1]:.1f}"
+    for i in range(len(reduced) - 2, -1, -1):
+        t0, x0 = reduced[i]
+        t1, x1 = reduced[i + 1]
+        dt = max(0.05, t1 - t0)
+        slope = (x1 - x0) / dt
+        if abs(slope) < 0.05:
+            seg_expr = f"{x0:.1f}"
+        else:
+            seg_expr = f"({x0:.1f}+({slope:.2f})*(t-{t0:.2f}))"
+        if i == 0:
+            expr = f"if(lt(t,{t1:.2f}),{seg_expr},{expr})"
+        else:
+            expr = f"if(lt(t,{t1:.2f}),{seg_expr},{expr})"
+    return f"clip({expr},0,iw-1080)"
+
+
+def _compute_subject_tracking_crop(
+    source_path: str, start_sec: float, end_sec: float
+) -> tuple[str, Dict[str, Any]]:
+    """
+    Lightweight CPU-efficient dynamic subject tracking (haar face/profile + motion centroid fallback)
+    with temporal continuity scoring, deadzone stabilization, and exponential smoothing.
+    Returns (ffmpeg_vf_scale_and_crop, telemetry_dict).
+    """
+    try:
+        src_w, src_h = _probe_video_dimensions(source_path)
+    except Exception:
+        return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", {
+            "mode": "center_fallback",
+            "reason": "probe_failed",
+        }
+
+    # Vertical/narrow source already fits 9:16 cleanly with simple center crop
+    if src_w * 1920 <= src_h * 1080:
+        return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", {
+            "mode": "portrait_native",
+        }
+
+    scaled_w = int(round(src_w * 1920.0 / max(1, src_h)))
+    if scaled_w % 2 != 0:
+        scaled_w += 1
+    scaled_w = max(1080, scaled_w)
+    max_crop_x = float(max(0, scaled_w - 1080))
+    center_crop_x = max_crop_x / 2.0
+
+    if not SUBJECT_TRACKING or max_crop_x < 16:
+        return (
+            f"scale={scaled_w}:1920,crop=1080:1920:x={(scaled_w - 1080) // 2}:y=0",
+            {"mode": "center_disabled"},
+        )
+
+    try:
+        import cv2
+        import numpy as np
+    except Exception as exc:
+        logger.warning("OpenCV not installed; falling back to center crop (%s)", exc)
+        return (
+            f"scale={scaled_w}:1920,crop=1080:1920:x={(scaled_w - 1080) // 2}:y=0",
+            {"mode": "center_no_cv2"},
+        )
+
+    clip_dur = max(1.0, end_sec - start_sec)
+    sample_interval = 1.0 if clip_dur <= 60.0 else 1.5
+    cascade_dir = getattr(getattr(cv2, "data", None), "haarcascades", "")
+    frontal = (
+        cv2.CascadeClassifier(os.path.join(cascade_dir, "haarcascade_frontalface_default.xml"))
+        if cascade_dir
+        else None
+    )
+    profile = (
+        cv2.CascadeClassifier(os.path.join(cascade_dir, "haarcascade_profileface.xml"))
+        if cascade_dir
+        else None
+    )
+
+    cap = cv2.VideoCapture(source_path)
+    if not cap.isOpened():
+        return (
+            f"scale={scaled_w}:1920,crop=1080:1920:x={(scaled_w - 1080) // 2}:y=0",
+            {"mode": "center_capture_failed"},
+        )
+
+    raw_anchors: List[Tuple[float, Optional[float]]] = []
+    prev_small_gray: Any = None
+    prev_cx: float = 0.5
+    face_hits = 0
+    motion_hits = 0
+
+    try:
+        rel_t = 0.0
+        while rel_t <= clip_dur + 0.01:
+            abs_ms = (start_sec + min(clip_dur, rel_t)) * 1000.0
+            cap.set(cv2.CAP_PROP_POS_MSEC, abs_ms)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                raw_anchors.append((rel_t, None))
+                rel_t += sample_interval
+                continue
+
+            fh, fw = frame.shape[:2]
+            proc_w = 320
+            proc_h = max(2, int(round(fh * (proc_w / max(1, fw)))))
+            small = cv2.resize(frame, (proc_w, proc_h), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            eq_gray = cv2.equalizeHist(gray)
+
+            candidates: List[Tuple[float, float]] = []  # (score, norm_cx)
+            if frontal is not None and not frontal.empty():
+                faces = frontal.detectMultiScale(
+                    eq_gray, scaleFactor=1.15, minNeighbors=4, minSize=(22, 22)
+                )
+                for (fx, fy, fw_box, fh_box) in faces:
+                    cx = (fx + fw_box * 0.5) / proc_w
+                    area_ratio = (fw_box * fh_box) / float(proc_w * proc_h)
+                    dist_penalty = abs(cx - prev_cx) * 0.35
+                    center_bonus = 0.08 * (1.0 - abs(cx - 0.5))
+                    score = area_ratio * 2.5 + center_bonus - dist_penalty
+                    candidates.append((score, cx))
+
+            if not candidates and profile is not None and not profile.empty():
+                p_faces = profile.detectMultiScale(
+                    eq_gray, scaleFactor=1.15, minNeighbors=4, minSize=(22, 22)
+                )
+                for (fx, fy, fw_box, fh_box) in p_faces:
+                    cx = (fx + fw_box * 0.5) / proc_w
+                    area_ratio = (fw_box * fh_box) / float(proc_w * proc_h)
+                    candidates.append((area_ratio * 2.2 - abs(cx - prev_cx) * 0.35, cx))
+
+                if not candidates:
+                    flipped = cv2.flip(eq_gray, 1)
+                    pf_flip = profile.detectMultiScale(
+                        flipped, scaleFactor=1.15, minNeighbors=4, minSize=(22, 22)
+                    )
+                    for (fx, fy, fw_box, fh_box) in pf_flip:
+                        cx = 1.0 - ((fx + fw_box * 0.5) / proc_w)
+                        area_ratio = (fw_box * fh_box) / float(proc_w * proc_h)
+                        candidates.append((area_ratio * 2.1 - abs(cx - prev_cx) * 0.35, cx))
+
+            chosen_cx: Optional[float] = None
+            if candidates:
+                candidates.sort(key=lambda c: -c[0])
+                chosen_cx = max(0.08, min(0.92, candidates[0][1]))
+                prev_cx = chosen_cx
+                face_hits += 1
+            elif prev_small_gray is not None:
+                diff = cv2.absdiff(gray, prev_small_gray)
+                _, thresh = cv2.threshold(diff, 22, 255, cv2.THRESH_BINARY)
+                ys, xs = np.where(thresh > 0)
+                if len(xs) >= 45:
+                    motion_cx = float(np.median(xs)) / proc_w
+                    chosen_cx = max(0.1, min(0.9, motion_cx))
+                    prev_cx = chosen_cx
+                    motion_hits += 1
+
+            prev_small_gray = gray
+            raw_anchors.append((rel_t, chosen_cx))
+            rel_t += sample_interval
+    finally:
+        cap.release()
+
+    if face_hits == 0 and motion_hits == 0:
+        return (
+            f"scale={scaled_w}:1920,crop=1080:1920:x={(scaled_w - 1080) // 2}:y=0",
+            {"mode": "center_fallback_no_target", "samples": len(raw_anchors)},
+        )
+
+    # Interpolate missing anchor points & smooth forward + backward to eliminate shake
+    known = [(i, cx) for i, (_, cx) in enumerate(raw_anchors) if cx is not None]
+    filled_cx: List[float] = []
+    for i in range(len(raw_anchors)):
+        val = raw_anchors[i][1]
+        if val is not None:
+            filled_cx.append(val)
+            continue
+        prev_known = [k for k in known if k[0] < i]
+        next_known = [k for k in known if k[0] > i]
+        if prev_known and next_known:
+            i0, c0 = prev_known[-1]
+            i1, c1 = next_known[0]
+            alpha = (i - i0) / max(1, i1 - i0)
+            filled_cx.append(c0 + (c1 - c0) * alpha)
+        elif prev_known:
+            filled_cx.append(prev_known[-1][1])
+        elif next_known:
+            filled_cx.append(next_known[0][1])
+        else:
+            filled_cx.append(0.5)
+
+    # EMA smoothing + deadzone (4% width hysteresis prevents nervous micro-jitter)
+    smoothed: List[float] = [filled_cx[0]]
+    for c in filled_cx[1:]:
+        prev = smoothed[-1]
+        if abs(c - prev) < 0.04:
+            smoothed.append(prev)
+        else:
+            smoothed.append(prev * 0.62 + c * 0.38)
+
+    for i in range(len(smoothed) - 2, -1, -1):
+        smoothed[i] = smoothed[i] * 0.72 + smoothed[i + 1] * 0.28
+
+    pixel_samples: List[Tuple[float, float]] = []
+    for (t_rel, _), cx_val in zip(raw_anchors, smoothed):
+        crop_x = max(0.0, min(max_crop_x, cx_val * scaled_w - 540.0))
+        pixel_samples.append((t_rel, crop_x))
+
+    crop_x_expr = _build_piecewise_crop_x_expr(pixel_samples)
+    xs_only = [p[1] for p in pixel_samples]
+    return (
+        f"scale={scaled_w}:1920,crop=1080:1920:x='{crop_x_expr}':y=0",
+        {
+            "mode": "subject_tracked",
+            "face_hits": face_hits,
+            "motion_hits": motion_hits,
+            "samples": len(pixel_samples),
+            "min_x": round(min(xs_only), 1),
+            "max_x": round(max(xs_only), 1),
+            "center_x": round(center_crop_x, 1),
+        },
+    )
+
+
 def _render_single_clip(
     source_path: str, words: List[Dict[str, Any]], clip: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -1195,13 +1600,27 @@ def _render_single_clip(
     out_mp4 = os.path.join(JOB_DIR, clip["filename"])
     has_subs = _write_ass_subtitles(words, clip["start_sec"], clip["end_sec"], ass_path)
 
-    vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
+    vf, track_info = _compute_subject_tracking_crop(
+        source_path, float(clip["start_sec"]), float(clip["end_sec"])
+    )
+    clip["tracking"] = track_info
+    logger.info(
+        "[SUBJECT_TRACKING] clip=%d font=%s color=%s outline=%s pos=%s size=%s bg_box=%s tracking=%s",
+        idx,
+        SUBTITLE_FONT,
+        SUBTITLE_COLOR,
+        SUBTITLE_OUTLINE_COLOR,
+        SUBTITLE_POSITION,
+        SUBTITLE_SIZE,
+        SUBTITLE_BG_BOX,
+        json.dumps(track_info),
+    )
     if has_subs and os.path.exists(ass_path):
         escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
         vf += f",ass='{escaped_ass}'"
 
     duration = max(1.0, clip["end_sec"] - clip["start_sec"])
-    proc = subprocess.run(
+    proc = _run_tracked_subprocess(
         [
             "ffmpeg",
             "-y",
@@ -1230,9 +1649,7 @@ def _render_single_clip(
             "-movflags",
             "+faststart",
             out_mp4,
-        ],
-        capture_output=True,
-        check=False,
+        ]
     )
     if os.path.exists(ass_path):
         os.remove(ass_path)
@@ -1393,7 +1810,7 @@ def _run_pipeline() -> None:
         )
 
         _log_cost_audit(cost_audit, duration)
-        _start_self_destruct_watchdog(SELF_DESTRUCT_SECONDS)
+        _start_self_destruct_watchdog(POST_READY_RETENTION_SECONDS)
 
         if partial_guard_triggered:
             ready_msg = (
@@ -1401,8 +1818,9 @@ def _run_pipeline() -> None:
                 f"processing limit ({elapsed_sec:.1f}s). Unused credits have been refunded."
             )
         else:
+            mins = max(1, round(POST_READY_RETENTION_SECONDS / 60))
             ready_msg = (
-                f"Shorts ready in {elapsed_sec:.1f}s. Download before the 4-minute auto-delete timer expires."
+                f"Shorts ready in {elapsed_sec:.1f}s. Download within the temporary {mins}-minute retention window."
             )
 
         _update_state(
@@ -1515,19 +1933,20 @@ def internal_status(x_job_token: Optional[str] = Header(default=None)) -> JSONRe
 
 
 def _on_download_complete(tighten_to_zip_grace: bool = False) -> None:
-    global active_downloads, self_destruct_deadline
+    global active_downloads
     with state_lock:
         active_downloads = max(0, active_downloads - 1)
-        if tighten_to_zip_grace and self_destruct_deadline is not None:
-            self_destruct_deadline = min(
-                self_destruct_deadline, time.monotonic() + POST_ZIP_GRACE_SECONDS
-            )
 
 
 @internal_app.get("/internal/download/zip")
 def internal_download_zip(x_job_token: Optional[str] = Header(default=None)) -> FileResponse:
     global active_downloads
     _require_token(x_job_token)
+    with state_lock:
+        if job_state.get("wiped") or (
+            self_destruct_deadline is not None and time.monotonic() >= self_destruct_deadline
+        ):
+            raise HTTPException(status_code=410, detail="Retention window expired.")
     zip_path = os.path.realpath(os.path.join(JOB_DIR, "shorts_bundle.zip"))
     if not zip_path.startswith(JOB_DIR + os.sep) or not os.path.exists(zip_path):
         raise HTTPException(status_code=404, detail="ZIP bundle not available.")
@@ -1537,7 +1956,7 @@ def internal_download_zip(x_job_token: Optional[str] = Header(default=None)) -> 
         path=zip_path,
         media_type="application/zip",
         filename="shorts_bundle.zip",
-        background=BackgroundTask(_on_download_complete, True),
+        background=BackgroundTask(_on_download_complete, False),
     )
 
 
@@ -1547,6 +1966,11 @@ def internal_download_clip(
 ) -> FileResponse:
     global active_downloads
     _require_token(x_job_token)
+    with state_lock:
+        if job_state.get("wiped") or (
+            self_destruct_deadline is not None and time.monotonic() >= self_destruct_deadline
+        ):
+            raise HTTPException(status_code=410, detail="Retention window expired.")
     if clip_idx < 1 or clip_idx > 5:
         raise HTTPException(status_code=400, detail="Invalid clip index.")
     clip_path = os.path.realpath(os.path.join(JOB_DIR, f"short_{clip_idx}.mp4"))
@@ -1562,10 +1986,26 @@ def internal_download_clip(
     )
 
 
+@internal_app.post("/internal/cancel")
+def internal_cancel(x_job_token: Optional[str] = Header(default=None)) -> JSONResponse:
+    _require_token(x_job_token)
+    cancelled_event.set()
+    _update_state(
+        stage="cancelled",
+        zip_ready=False,
+        wiped=True,
+        credits_refund_ratio=1.0,
+        message="Generation cancelled. Terminating subprocesses and cleaning up.",
+    )
+    _shutdown_after_delay(0.15, force_hard_limit=True)
+    return JSONResponse({"ok": True, "cancelled": True})
+
+
 @internal_app.post("/internal/wipe")
 def internal_wipe(x_job_token: Optional[str] = Header(default=None)) -> JSONResponse:
     _require_token(x_job_token)
-    _shutdown_after_delay(0.5)
+    _update_state(wiped=True, stage="wiped", zip_ready=False)
+    _shutdown_after_delay(0.25, force_hard_limit=True)
     return JSONResponse({"ok": True, "wiping": True})
 
 

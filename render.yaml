@@ -23,3 +23,15 @@ services:
         sync: false
       - key: MAX_MONTHLY_JOBS
         value: "3000"
+      - key: POST_READY_RETENTION_SECONDS
+        value: "300"
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: SESSION_SECRET
+        sync: false

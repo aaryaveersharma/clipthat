@@ -9,10 +9,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    fontconfig \
     fonts-dejavu-core \
+    fonts-liberation \
+    fonts-jetbrains-mono \
     ca-certificates \
     curl \
     unzip \
+    && fc-cache -f \
     && ARCH="$(uname -m)" \
     && if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then \
          DENO_URL="https://github.com/denoland/deno/releases/latest/download/deno-aarch64-unknown-linux-gnu.zip"; \

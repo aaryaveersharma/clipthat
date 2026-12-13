@@ -1,5 +1,11 @@
 import { NextResponse } from 'next/server';
 import {
+  getAuthenticatedUser,
+  getGenerationRecord,
+  refundTokensForJob,
+  updateGenerationRecord,
+} from '@/src/lib/clipthat-store';
+import {
   getEnvConfig,
   liveJobs,
   makeEcsClient,
@@ -8,33 +14,105 @@ import {
   resolveTaskStatusAndIp,
   stopFargateTaskSafely,
   syncCookiesIfNeeded,
+  triggerFargateWipe,
 } from '@/src/lib/clipforge-aws';
 import type { LiveJobStatus } from '@/src/shared/types';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ jobId: string }> }
 ) {
   try {
     const { jobId } = await context.params;
+    const authUser = getAuthenticatedUser(request);
+    const savedGen = getGenerationRecord(jobId);
+
+    if (savedGen && (!authUser || savedGen.userId !== authUser.id)) {
+      return NextResponse.json(
+        { detail: 'Please sign in with the account that created this generation.' },
+        { status: 403 }
+      );
+    }
+
     const session = liveJobs.get(jobId);
     if (!session) {
+      if (savedGen) {
+        const expMs = savedGen.expiresAt ? Date.parse(savedGen.expiresAt) : null;
+        return NextResponse.json({
+          job_id: jobId,
+          stage: savedGen.status === 'failed' || savedGen.status === 'cancelled' ? savedGen.status : 'wiped',
+          message:
+            savedGen.message ||
+            'Temporary 5-minute video download window expired and video files were deleted.',
+          requested_shorts: savedGen.requestedShorts,
+          generated_shorts: savedGen.generatedShorts,
+          clips: savedGen.clips,
+          zip_ready: false,
+          wiped: true,
+          expired: savedGen.status === 'expired' || savedGen.status === 'completed',
+          ready_at_ms: savedGen.readyAt ? Date.parse(savedGen.readyAt) : null,
+          expires_at_ms: expMs,
+          retention_seconds: savedGen.retentionSeconds,
+          subtitle_settings: savedGen.subtitleSettings,
+          self_destruct_remaining_sec: 0,
+        });
+      }
       return NextResponse.json({
         job_id: jobId,
         stage: 'wiped',
-        message: 'Session wiped or expired. Paste a link to start a fresh live generation.',
+        message: 'Session wiped or expired. Start a fresh generation from your dashboard.',
         wiped: true,
+        expired: true,
+        self_destruct_remaining_sec: 0,
       });
     }
+
+    if (session.userId && (!authUser || session.userId !== authUser.id)) {
+      return NextResponse.json({ detail: 'Forbidden.' }, { status: 403 });
+    }
+
+    // Active polling refreshes abandonment heartbeat
+    session.lastHeartbeatMs = Date.now();
 
     if (session.wiped) {
       return NextResponse.json({
         job_id: jobId,
         stage: 'wiped',
-        message: 'Temporary clips wiped cleanly.',
+        message: 'Temporary 5-minute window expired and clips were removed.',
         wiped: true,
+        expired: true,
+        zip_ready: false,
+        self_destruct_remaining_sec: 0,
+      });
+    }
+
+    // Strict post-ready 5-minute absolute limit check
+    if (
+      session.stage === 'ready' &&
+      session.expiresAtMs &&
+      Date.now() >= session.expiresAtMs
+    ) {
+      await triggerFargateWipe(
+        jobId,
+        `Post-ready ${session.retentionSeconds}s retention period expired`
+      );
+      return NextResponse.json({
+        job_id: jobId,
+        stage: 'wiped',
+        message: `Your ${Math.round(session.retentionSeconds / 60)}-minute download window expired and files have been removed.`,
+        requested_shorts: session.requestedShorts,
+        generated_shorts: savedGen?.generatedShorts ?? session.requestedShorts,
+        clips: savedGen?.clips ?? [],
+        zip_ready: false,
+        wiped: true,
+        expired: true,
+        ready_at_ms: session.readyAtMs ?? null,
+        expires_at_ms: session.expiresAtMs ?? null,
+        retention_seconds: session.retentionSeconds,
+        subtitle_settings: session.subtitleSettings,
+        self_destruct_remaining_sec: 0,
       });
     }
 
@@ -52,6 +130,20 @@ export async function GET(
         session.taskArn,
         'Runaway job exceeded 10-minute server wall-clock ceiling'
       );
+      if (session.userId) {
+        refundTokensForJob({
+          userId: session.userId,
+          jobId,
+          ratio: 1.0,
+          reason: 'Refunded: generation exceeded 10-minute processing limit',
+        });
+      }
+      updateGenerationRecord(jobId, {
+        status: 'failed',
+        stage: 'failed',
+        zipReady: false,
+        message: 'Processing exceeded the 10-minute limit. Your tokens have been refunded.',
+      });
       session.stage = 'failed';
       session.wiped = true;
       liveJobs.delete(jobId);
@@ -63,9 +155,9 @@ export async function GET(
         cost_guard_triggered: true,
         credits_refund_ratio: 1.0,
         message:
-          'Processing could not be completed due to a temporary processing limit. Your credits have been preserved.',
+          'Processing could not be completed due to a temporary processing limit. Your tokens have been refunded.',
         error:
-          'Processing could not be completed due to a temporary processing limit. Your credits have been preserved.',
+          'Processing could not be completed due to a temporary processing limit. Your tokens have been refunded.',
       });
     }
 
@@ -76,6 +168,20 @@ export async function GET(
         session.taskArn
       );
       if (status === 'STOPPED') {
+        if (session.userId) {
+          refundTokensForJob({
+            userId: session.userId,
+            jobId,
+            ratio: 1.0,
+            reason: `Refunded: ${stoppedReason || 'Fargate task stopped unexpectedly'}`,
+          });
+        }
+        updateGenerationRecord(jobId, {
+          status: 'failed',
+          stage: 'failed',
+          zipReady: false,
+          message: stoppedReason || 'Worker stopped unexpectedly.',
+        });
         session.stage = 'failed';
         liveJobs.delete(jobId);
         return NextResponse.json({
@@ -95,6 +201,8 @@ export async function GET(
           job_id: jobId,
           stage: 'ecs_provisioning',
           requested_shorts: session.requestedShorts,
+          retention_seconds: session.retentionSeconds,
+          subtitle_settings: session.subtitleSettings,
           cost_estimate_usd: session.costEstimateUsd,
           cost_ceiling_usd: session.costCeilingUsd,
           message: `Launching ephemeral AWS Fargate worker (${status.toLowerCase()})...`,
@@ -116,6 +224,8 @@ export async function GET(
           job_id: jobId,
           stage: 'booting_worker',
           requested_shorts: session.requestedShorts,
+          retention_seconds: session.retentionSeconds,
+          subtitle_settings: session.subtitleSettings,
           cost_estimate_usd: session.costEstimateUsd,
           cost_ceiling_usd: session.costCeilingUsd,
           message: 'Worker warming up faster-whisper speech engine...',
@@ -124,12 +234,84 @@ export async function GET(
       const data = (await res.json()) as LiveJobStatus;
       session.stage = data.stage || session.stage;
       recordCostAudit(data, session);
-      if (data.wiped) {
-        session.wiped = true;
+
+      if (data.stage === 'ready') {
+        if (!session.readyAtMs) {
+          session.readyAtMs = Date.now();
+          session.expiresAtMs = session.readyAtMs + session.retentionSeconds * 1000;
+        }
+        if (
+          data.partial_success &&
+          typeof data.credits_refund_ratio === 'number' &&
+          data.credits_refund_ratio > 0 &&
+          session.userId
+        ) {
+          refundTokensForJob({
+            userId: session.userId,
+            jobId,
+            ratio: data.credits_refund_ratio,
+            reason: 'Partial generation refund for unrendered Shorts',
+          });
+        }
+        updateGenerationRecord(jobId, {
+          status: 'completed',
+          stage: 'ready',
+          message: data.message,
+          generatedShorts: data.generated_shorts ?? data.clips?.length ?? 0,
+          clips: data.clips || [],
+          zipReady: Boolean(data.zip_ready),
+          readyAt: new Date(session.readyAtMs).toISOString(),
+          expiresAt: new Date(session.expiresAtMs!).toISOString(),
+        });
+      } else if (data.stage === 'failed') {
+        if (session.userId) {
+          refundTokensForJob({
+            userId: session.userId,
+            jobId,
+            ratio:
+              typeof data.credits_refund_ratio === 'number'
+                ? data.credits_refund_ratio
+                : 1.0,
+            reason: `Refunded: ${data.error || data.message || 'Generation failed'}`,
+          });
+        }
+        updateGenerationRecord(jobId, {
+          status: 'failed',
+          stage: 'failed',
+          zipReady: false,
+          message: data.error || data.message || 'Generation failed.',
+        });
         liveJobs.delete(jobId);
+      } else if (data.wiped) {
+        session.wiped = true;
+        updateGenerationRecord(jobId, {
+          status: 'expired',
+          stage: 'wiped',
+          zipReady: false,
+          expiredAt: new Date().toISOString(),
+          message: 'Temporary download window expired and files were removed.',
+        });
+        liveJobs.delete(jobId);
+      } else {
+        updateGenerationRecord(jobId, {
+          stage: session.stage,
+          message: data.message,
+          generatedShorts: data.generated_shorts ?? 0,
+        });
       }
+
+      const remainingSec =
+        session.expiresAtMs && !data.wiped
+          ? Math.max(0, Math.ceil((session.expiresAtMs - Date.now()) / 1000))
+          : data.self_destruct_remaining_sec ?? null;
+
       return NextResponse.json({
         ...data,
+        ready_at_ms: session.readyAtMs ?? null,
+        expires_at_ms: session.expiresAtMs ?? null,
+        retention_seconds: session.retentionSeconds,
+        subtitle_settings: session.subtitleSettings,
+        self_destruct_remaining_sec: remainingSec,
         cost_estimate_usd: session.costEstimateUsd,
         cost_ceiling_usd: data.cost_ceiling_usd ?? session.costCeilingUsd,
       });
@@ -138,14 +320,39 @@ export async function GET(
       if (status === 'STOPPED') {
         if (session.stage === 'ready' || session.stage === 'wiped') {
           session.wiped = true;
+          updateGenerationRecord(jobId, {
+            status: 'expired',
+            stage: 'wiped',
+            zipReady: false,
+            expiredAt: new Date().toISOString(),
+            message: '5-minute temporary download window expired and files were cleaned up.',
+          });
           liveJobs.delete(jobId);
           return NextResponse.json({
             job_id: jobId,
             stage: 'wiped',
-            message: 'Auto-delete timer expired and temporary workspace was wiped.',
+            clips: savedGen?.clips ?? [],
+            zip_ready: false,
+            message: '5-minute retention timer expired and temporary workspace was wiped.',
             wiped: true,
+            expired: true,
+            self_destruct_remaining_sec: 0,
           });
         }
+        if (session.userId) {
+          refundTokensForJob({
+            userId: session.userId,
+            jobId,
+            ratio: 1.0,
+            reason: `Refunded: ${stoppedReason || 'Worker exited before completion'}`,
+          });
+        }
+        updateGenerationRecord(jobId, {
+          status: 'failed',
+          stage: 'failed',
+          zipReady: false,
+          message: stoppedReason || 'Worker exited before completion.',
+        });
         liveJobs.delete(jobId);
         return NextResponse.json({
           job_id: jobId,
@@ -162,6 +369,8 @@ export async function GET(
         job_id: jobId,
         stage: 'booting_worker',
         requested_shorts: session.requestedShorts,
+        retention_seconds: session.retentionSeconds,
+        subtitle_settings: session.subtitleSettings,
         cost_estimate_usd: session.costEstimateUsd,
         cost_ceiling_usd: session.costCeilingUsd,
         message: 'Connecting to Fargate worker on port 8080...',

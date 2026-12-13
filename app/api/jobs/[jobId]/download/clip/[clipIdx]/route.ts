@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { liveJobs } from '@/src/lib/clipforge-aws';
+import { liveJobs, triggerFargateWipe } from '@/src/lib/clipforge-aws';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -19,7 +19,14 @@ export async function GET(
     if (!session || !session.publicIp || session.wiped) {
       return NextResponse.json(
         { detail: 'Short clip has expired or already been wiped.' },
-        { status: 404 }
+        { status: 410 }
+      );
+    }
+    if (session.expiresAtMs && Date.now() >= session.expiresAtMs) {
+      await triggerFargateWipe(jobId, 'Retention window expired prior to clip download');
+      return NextResponse.json(
+        { detail: 'The 5-minute temporary download window has expired.' },
+        { status: 410 }
       );
     }
 
@@ -31,7 +38,7 @@ export async function GET(
     if (!upstream.ok || !upstream.body) {
       return NextResponse.json(
         { detail: 'Short clip is no longer available.' },
-        { status: upstream.status || 404 }
+        { status: upstream.status || 410 }
       );
     }
 
@@ -39,7 +46,7 @@ export async function GET(
       status: 200,
       headers: {
         'Content-Type': 'video/mp4',
-        'Content-Disposition': `attachment; filename="short_${idxNum}.mp4"`,
+        'Content-Disposition': `inline; filename="short_${idxNum}.mp4"`,
         'Cache-Control': 'no-store',
       },
     });

@@ -1,6 +1,19 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
+  formatTokenCount,
+  sanitizeSubtitleSettings,
+  shortsToMillitokens,
+} from '@/src/shared/clipthat-config';
+import {
+  assertSameOriginMutation,
+  createGenerationRecord,
+  deductTokensAtomic,
+  getAuthenticatedUser,
+  refundTokensForJob,
+  toPublicProfile,
+} from '@/src/lib/clipthat-store';
+import {
   enforceAllGuards,
   estimateJobCost,
   getEnvConfig,
@@ -13,15 +26,21 @@ import {
   normalizeRequestedShorts,
   validateYoutubeUrl,
 } from '@/src/lib/clipforge-aws';
+import type { SubtitleCustomization } from '@/src/shared/types';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
 
 export async function POST(request: Request) {
+  if (!assertSameOriginMutation(request)) {
+    return NextResponse.json({ detail: 'Invalid request origin.' }, { status: 403 });
+  }
+
   try {
     let body: {
       url?: string;
       requested_shorts?: number;
+      subtitle_settings?: Partial<SubtitleCustomization>;
       test_ceiling_usd?: number;
       simulate_over_budget_stage?: string;
     } = {};
@@ -29,6 +48,17 @@ export async function POST(request: Request) {
       body = (await request.json()) as typeof body;
     } catch {
       return NextResponse.json({ detail: 'Invalid JSON request body.' }, { status: 400 });
+    }
+
+    const cfg = getEnvConfig();
+    const authorizedTest = isAuthorizedCostTestRequest(request, cfg);
+    const user = getAuthenticatedUser(request);
+
+    if (!user && !authorizedTest) {
+      return NextResponse.json(
+        { detail: 'Please sign in to create Shorts.' },
+        { status: 401 }
+      );
     }
 
     const rawUrl = (body.url || '').trim();
@@ -45,7 +75,26 @@ export async function POST(request: Request) {
     }
 
     const requestedShorts = normalizeRequestedShorts(body.requested_shorts);
-    const cfg = getEnvConfig();
+    const subtitleSettings = sanitizeSubtitleSettings(body.subtitle_settings);
+    const requiredMillitokens = shortsToMillitokens(requestedShorts);
+
+    // Server-side authoritative balance check BEFORE any ECS dispatch or deduction
+    if (user) {
+      const availableMilli = user.purchasedMillitokens + user.promoMillitokens;
+      if (availableMilli < requiredMillitokens) {
+        return NextResponse.json(
+          {
+            code: 'INSUFFICIENT_TOKENS',
+            title: 'Not Enough Tokens',
+            detail: 'Buy some tokens to continue creating Shorts.',
+            required_tokens: Number((requiredMillitokens / 1000).toFixed(2)),
+            available_tokens: Number((availableMilli / 1000).toFixed(2)),
+          },
+          { status: 402 }
+        );
+      }
+    }
+
     const missing = getMissingEnvVars(cfg);
     if (missing.length > 0) {
       return NextResponse.json(
@@ -54,7 +103,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const authorizedTest = isAuthorizedCostTestRequest(request, cfg);
     const ceilingOverrideUsd =
       authorizedTest && typeof body.test_ceiling_usd === 'number' && body.test_ceiling_usd > 0
         ? body.test_ceiling_usd
@@ -97,45 +145,107 @@ export async function POST(request: Request) {
     const jobId = crypto.randomUUID();
     const jobToken = crypto.randomBytes(24).toString('hex');
 
-    const { taskArn, needsCookieStream } = await launchFargateTask({
-      cfg,
-      ecs,
-      jobId,
-      jobToken,
-      inputMode: 'youtube',
-      youtubeUrl: canonicalUrl,
-      requestedShorts,
-      costCeilingOverrideUsd: ceilingOverrideUsd,
-      simulateOverBudgetStage: simulateStage,
-    });
+    // Atomically deduct fractional tokens (0.2 per Short) before spawning Fargate task
+    if (user) {
+      const deductRes = deductTokensAtomic({
+        userId: user.id,
+        jobId,
+        costMillitokens: requiredMillitokens,
+        note: `Generate ${requestedShorts} Short${requestedShorts === 1 ? '' : 's'} (${formatTokenCount(requiredMillitokens)} tokens)`,
+      });
+      if (!deductRes.ok) {
+        return NextResponse.json(
+          {
+            code: 'INSUFFICIENT_TOKENS',
+            title: 'Not Enough Tokens',
+            detail: 'Buy some tokens to continue creating Shorts.',
+            required_tokens: Number((requiredMillitokens / 1000).toFixed(2)),
+            available_tokens: Number((deductRes.balanceMillitokens / 1000).toFixed(2)),
+          },
+          { status: 402 }
+        );
+      }
+    }
+
+    let taskArn = '';
+    let needsCookieStream = false;
+    try {
+      const launched = await launchFargateTask({
+        cfg,
+        ecs,
+        jobId,
+        jobToken,
+        inputMode: 'youtube',
+        youtubeUrl: canonicalUrl,
+        requestedShorts,
+        subtitleSettings,
+        costCeilingOverrideUsd: ceilingOverrideUsd,
+        simulateOverBudgetStage: simulateStage,
+      });
+      taskArn = launched.taskArn;
+      needsCookieStream = launched.needsCookieStream;
+    } catch (launchErr) {
+      if (user) {
+        refundTokensForJob({
+          userId: user.id,
+          jobId,
+          ratio: 1.0,
+          reason: 'Refunded: Fargate worker failed to start',
+        });
+      }
+      throw launchErr;
+    }
 
     const now = Date.now();
     liveJobs.set(jobId, {
       jobId,
+      userId: user?.id || null,
       jobToken,
       taskArn,
       publicIp: null,
       inputMode: 'youtube',
       requestedShorts,
+      subtitleSettings,
       costEstimateUsd: costPlan.estimatedUsd,
       costCeilingUsd: costPlan.ceilingUsd,
       startedAtMs: now,
       lastHeartbeatMs: now,
+      readyAtMs: null,
+      expiresAtMs: null,
+      retentionSeconds: cfg.postReadyRetentionSeconds,
       stage: 'ecs_provisioning',
       wiped: false,
       costLogged: false,
       cookiesSynced: !needsCookieStream,
     });
 
+    const initMsg = `Launched ephemeral ARM64 Fargate worker for up to ${requestedShorts} Short${
+      requestedShorts === 1 ? '' : 's'
+    }...`;
+
+    if (user) {
+      createGenerationRecord({
+        jobId,
+        userId: user.id,
+        youtubeUrl: canonicalUrl,
+        requestedShorts,
+        tokensChargedMillitokens: requiredMillitokens,
+        subtitleSettings,
+        message: initMsg,
+      });
+    }
+
     return NextResponse.json({
       job_id: jobId,
       stage: 'ecs_provisioning',
       requested_shorts: requestedShorts,
+      subtitle_settings: subtitleSettings,
+      retention_seconds: cfg.postReadyRetentionSeconds,
       cost_estimate_usd: costPlan.estimatedUsd,
       cost_ceiling_usd: costPlan.ceilingUsd,
-      message: `Launched ephemeral ARM64 Fargate worker for up to ${requestedShorts} Short${
-        requestedShorts === 1 ? '' : 's'
-      }...`,
+      tokens_charged: Number((requiredMillitokens / 1000).toFixed(2)),
+      user: user ? toPublicProfile(user) : null,
+      message: initMsg,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unexpected server error starting YouTube job.';

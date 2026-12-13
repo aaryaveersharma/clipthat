@@ -1,0 +1,151 @@
+'use client';
+
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import type { PublicUserProfile, SubtitleCustomization, TokenLedgerEntry } from '@/src/shared/types';
+
+export const PENDING_URL_STORAGE_KEY = 'clipthat_pending_youtube_url_v1';
+
+export function savePendingUrl(url: string): void {
+  const trimmed = url.trim();
+  if (!trimmed) return;
+  try {
+    window.sessionStorage.setItem(PENDING_URL_STORAGE_KEY, trimmed);
+    window.localStorage.setItem(PENDING_URL_STORAGE_KEY, trimmed);
+  } catch {
+    // Ignore storage quota/privacy restrictions
+  }
+}
+
+export function readPendingUrl(): string {
+  try {
+    return (
+      window.sessionStorage.getItem(PENDING_URL_STORAGE_KEY) ||
+      window.localStorage.getItem(PENDING_URL_STORAGE_KEY) ||
+      ''
+    );
+  } catch {
+    return '';
+  }
+}
+
+export function clearPendingUrl(): void {
+  try {
+    window.sessionStorage.removeItem(PENDING_URL_STORAGE_KEY);
+    window.localStorage.removeItem(PENDING_URL_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+interface AuthContextValue {
+  user: PublicUserProfile | null;
+  ledger: TokenLedgerEntry[];
+  loading: boolean;
+  googleOAuthConfigured: boolean;
+  refreshUser: () => Promise<PublicUserProfile | null>;
+  logout: () => Promise<void>;
+  updatePreferences: (patch: {
+    name?: string;
+    defaultShorts?: number;
+    subtitleSettings?: Partial<SubtitleCustomization>;
+  }) => Promise<PublicUserProfile | null>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<PublicUserProfile | null>(null);
+  const [ledger, setLedger] = useState<TokenLedgerEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [googleOAuthConfigured, setGoogleOAuthConfigured] = useState(false);
+
+  const refreshUser = useCallback(async (): Promise<PublicUserProfile | null> => {
+    try {
+      const res = await fetch('/api/auth/me', { cache: 'no-store' });
+      if (!res.ok) {
+        setUser(null);
+        setLedger([]);
+        return null;
+      }
+      const data = (await res.json()) as {
+        authenticated: boolean;
+        user: PublicUserProfile | null;
+        ledger?: TokenLedgerEntry[];
+        googleOAuthConfigured?: boolean;
+      };
+      setGoogleOAuthConfigured(Boolean(data.googleOAuthConfigured));
+      if (data.authenticated && data.user) {
+        setUser(data.user);
+        setLedger(Array.isArray(data.ledger) ? data.ledger : []);
+        return data.user;
+      }
+      setUser(null);
+      setLedger([]);
+      return null;
+    } catch {
+      setUser(null);
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshUser();
+  }, [refreshUser]);
+
+  const logout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setUser(null);
+      setLedger([]);
+    }
+  }, []);
+
+  const updatePreferences = useCallback(
+    async (patch: {
+      name?: string;
+      defaultShorts?: number;
+      subtitleSettings?: Partial<SubtitleCustomization>;
+    }) => {
+      const res = await fetch('/api/auth/me', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { user?: PublicUserProfile };
+      if (data.user) {
+        setUser(data.user);
+        return data.user;
+      }
+      return null;
+    },
+    []
+  );
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        ledger,
+        loading,
+        googleOAuthConfigured,
+        refreshUser,
+        logout,
+        updatePreferences,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used within AuthProvider');
+  }
+  return ctx;
+}

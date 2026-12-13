@@ -1,34 +1,40 @@
 import { NextResponse } from 'next/server';
 import { cancelJobSafely, liveJobs } from '@/src/lib/clipforge-aws';
+import { assertSameOriginMutation, getAuthenticatedUser } from '@/src/lib/clipthat-store';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ jobId: string }> }
 ) {
+  if (!assertSameOriginMutation(request)) {
+    return NextResponse.json({ detail: 'Invalid request origin.' }, { status: 403 });
+  }
+
   try {
     const { jobId } = await context.params;
     const session = liveJobs.get(jobId);
-    if (!session) {
-      return NextResponse.json(
-        { ok: false, message: 'Job session not found or already closed.' },
-        { status: 404 }
-      );
+    const user = getAuthenticatedUser(request);
+
+    if (session?.userId && (!user || session.userId !== user.id)) {
+      return NextResponse.json({ detail: 'Forbidden.' }, { status: 403 });
     }
 
-    const { alreadyCancelled } = await cancelJobSafely(
-      jobId,
-      'USER_CANCELLED: User clicked cancel or left page'
-    );
+    let reason = 'Cancelled by user';
+    try {
+      const body = (await request.json()) as { reason?: string };
+      if (body?.reason) reason = String(body.reason).slice(0, 120);
+    } catch {
+      // Optional JSON body
+    }
 
+    const res = await cancelJobSafely(jobId, reason);
     return NextResponse.json({
       ok: true,
-      job_id: jobId,
-      stage: 'cancelled',
-      already_cancelled: alreadyCancelled,
-      credits_refund_ratio: 1.0,
-      message: 'Generation cancelled cleanly. Full credits have been restored.',
+      cancelled: res.ok,
+      already_cancelled: res.alreadyCancelled,
+      refunded: true,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to cancel job.';

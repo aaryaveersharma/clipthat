@@ -8,7 +8,13 @@ import {
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-import type { CostAuditMetrics, LiveJobStatus } from '@/src/shared/types';
+import {
+  DEFAULT_SUBTITLE_SETTINGS,
+  getPostReadyRetentionSeconds,
+  sanitizeSubtitleSettings,
+} from '@/src/shared/clipthat-config';
+import { refundTokensForJob, updateGenerationRecord } from '@/src/lib/clipthat-store';
+import type { CostAuditMetrics, LiveJobStatus, SubtitleCustomization } from '@/src/shared/types';
 
 export const USAGE_FILE = '/tmp/clipforge_monthly_usage.json';
 export const MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024;
@@ -24,15 +30,20 @@ export const MAX_JOB_WALL_MS = 10 * 60 * 1000;
 
 export interface LiveSession {
   jobId: string;
+  userId?: string | null;
   jobToken: string;
   taskArn: string;
   publicIp: string | null;
   inputMode: 'youtube' | 'upload';
   requestedShorts: number;
+  subtitleSettings?: SubtitleCustomization;
   costEstimateUsd: number;
   costCeilingUsd: number;
   startedAtMs: number;
   lastHeartbeatMs: number;
+  readyAtMs?: number | null;
+  expiresAtMs?: number | null;
+  retentionSeconds: number;
   stage: string;
   wiped: boolean;
   costLogged: boolean;
@@ -86,6 +97,7 @@ export function getEnvConfig() {
     minJobCostCeilingUsd: parsePositiveFloat(process.env.MIN_JOB_COST_CEILING_USD, 0.025),
     costAuditTestKey: (process.env.COST_AUDIT_TEST_KEY || '').trim(),
     ecsContainerName: (process.env.ECS_CONTAINER_NAME || 'clipforge-worker').trim(),
+    postReadyRetentionSeconds: getPostReadyRetentionSeconds(),
   };
 }
 
@@ -130,7 +142,9 @@ export function estimateJobCost(params: {
       ? Math.min(65, Math.max(20, durationSec * 0.05))
       : 45;
   const perShortSec = 18;
-  const expectedRuntimeSec = Math.round(bootAndFetchSec + discoverySec + requestedShorts * perShortSec);
+  const expectedRuntimeSec = Math.round(
+    bootAndFetchSec + discoverySec + requestedShorts * perShortSec
+  );
   const fargateIpUsd = (expectedRuntimeSec / 3600) * FARGATE_HOURLY_TOTAL_USD;
   const egressUsd = ((requestedShorts * 5.5) / 1024) * EGRESS_PER_GB_USD;
   const estimatedUsd = Number((fargateIpUsd + BEDROCK_TYPICAL_JOB_USD + egressUsd).toFixed(6));
@@ -298,6 +312,7 @@ export async function launchFargateTask(params: {
   inputMode: 'youtube' | 'upload';
   youtubeUrl?: string;
   requestedShorts?: number;
+  subtitleSettings?: SubtitleCustomization;
   costCeilingOverrideUsd?: number | null;
   simulateOverBudgetStage?: string | null;
 }): Promise<{ taskArn: string; needsCookieStream: boolean }> {
@@ -309,9 +324,12 @@ export async function launchFargateTask(params: {
     inputMode,
     youtubeUrl = '',
     requestedShorts = 5,
+    subtitleSettings = DEFAULT_SUBTITLE_SETTINGS,
     costCeilingOverrideUsd = null,
     simulateOverBudgetStage = null,
   } = params;
+
+  const sub = sanitizeSubtitleSettings(subtitleSettings);
 
   const envList: Array<{ name: string; value: string }> = [
     { name: 'AWS_REGION', value: cfg.region },
@@ -323,6 +341,14 @@ export async function launchFargateTask(params: {
     { name: 'JOB_TOKEN', value: jobToken },
     { name: 'INPUT_MODE', value: inputMode },
     { name: 'YOUTUBE_URL', value: youtubeUrl },
+    { name: 'POST_READY_RETENTION_SECONDS', value: String(cfg.postReadyRetentionSeconds) },
+    { name: 'SUBTITLE_FONT', value: sub.fontFamily },
+    { name: 'SUBTITLE_COLOR', value: sub.textColor },
+    { name: 'SUBTITLE_OUTLINE_COLOR', value: sub.outlineColor },
+    { name: 'SUBTITLE_POSITION', value: sub.position },
+    { name: 'SUBTITLE_SIZE', value: sub.size },
+    { name: 'SUBTITLE_BG_BOX', value: sub.bgBox ? '1' : '0' },
+    { name: 'SUBJECT_TRACKING', value: sub.subjectTracking ? '1' : '0' },
   ];
 
   if (costCeilingOverrideUsd && costCeilingOverrideUsd > 0) {
@@ -514,22 +540,47 @@ export async function syncCookiesIfNeeded(
   }
 }
 
-export async function triggerFargateWipe(jobId: string): Promise<void> {
+export async function triggerFargateWipe(jobId: string, reason = 'Retention window expired'): Promise<void> {
   const job = liveJobs.get(jobId);
   if (!job) return;
+  if (job.wiped) return;
+  job.wiped = true;
+  job.stage = 'wiped';
+
   if (job.publicIp) {
     try {
       await fetch(`http://${job.publicIp}:8080/internal/wipe`, {
         method: 'POST',
         headers: { 'X-Job-Token': job.jobToken },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(4000),
       });
     } catch {
       // Best-effort remote wipe
     }
   }
-  job.wiped = true;
-  job.stage = 'wiped';
+
+  try {
+    const cfg = getEnvConfig();
+    if (cfg.accessKeyId && cfg.secretAccessKey && job.taskArn) {
+      const ecs = makeEcsClient(cfg);
+      await stopFargateTaskSafely(cfg, ecs, job.taskArn, reason);
+      void (async () => {
+        const stopped = await verifyTaskStopped(cfg, ecs, job.taskArn, 10);
+        console.info(`[RETENTION_STOP_VERIFIED] Job ${jobId} ECS task STOPPED: ${stopped}`);
+      })();
+    }
+  } catch {
+    // Ignore stop errors if task already exited cleanly
+  }
+
+  updateGenerationRecord(jobId, {
+    status: 'expired',
+    stage: 'wiped',
+    zipReady: false,
+    expiredAt: new Date().toISOString(),
+    message: '5-minute temporary download window expired. Video files have been removed.',
+  });
+
   liveJobs.delete(jobId);
 }
 
@@ -564,6 +615,7 @@ export async function verifyTaskStopped(
   taskArn: string,
   maxRetries = 8
 ): Promise<boolean> {
+  if (!taskArn || !cfg.ecsClusterName) return true;
   for (let i = 0; i < maxRetries; i++) {
     try {
       const desc = await ecs.send(
@@ -596,6 +648,21 @@ export async function cancelJobSafely(
   if (!session.statusHistory) session.statusHistory = [];
   session.statusHistory.push({ stage: 'cancelled', timestampMs: Date.now() });
 
+  if (session.userId) {
+    refundTokensForJob({
+      userId: session.userId,
+      jobId,
+      ratio: 1.0,
+      reason: `Job cancelled: ${reason}`,
+    });
+  }
+  updateGenerationRecord(jobId, {
+    status: 'cancelled',
+    stage: 'cancelled',
+    zipReady: false,
+    message: reason,
+  });
+
   if (session.publicIp) {
     try {
       await fetch(`http://${session.publicIp}:8080/internal/cancel`, {
@@ -609,14 +676,18 @@ export async function cancelJobSafely(
   }
 
   const cfg = getEnvConfig();
-  const ecs = makeEcsClient(cfg);
-  await stopFargateTaskSafely(cfg, ecs, session.taskArn, reason);
-  console.info(`[FARGATE_STOP] Task ${session.taskArn} stopped for job ${jobId}. Reason: ${reason}`);
+  if (cfg.accessKeyId && cfg.secretAccessKey && session.taskArn) {
+    const ecs = makeEcsClient(cfg);
+    await stopFargateTaskSafely(cfg, ecs, session.taskArn, reason);
+    console.info(`[FARGATE_STOP] Task ${session.taskArn} stopped for job ${jobId}. Reason: ${reason}`);
 
-  void (async () => {
-    const isStopped = await verifyTaskStopped(cfg, ecs, session.taskArn, 8);
-    console.info(`[FARGATE_STOP_VERIFIED] Task ${session.taskArn} reached STOPPED: ${isStopped}`);
-  })();
+    void (async () => {
+      const isStopped = await verifyTaskStopped(cfg, ecs, session.taskArn, 8);
+      console.info(
+        `[FARGATE_STOP_VERIFIED] Task ${session.taskArn} reached STOPPED: ${isStopped}`
+      );
+    })();
+  }
 
   return { ok: true, alreadyCancelled: false };
 }
@@ -630,23 +701,42 @@ export function startBackgroundSweeper(): void {
   const sweeperTimer = setInterval(async () => {
     const now = Date.now();
     for (const [jobId, session] of liveJobs.entries()) {
+      // Strict post-ready 5-minute (POST_READY_RETENTION_SECONDS) hard limit
+      if (session.stage === 'ready' && session.expiresAtMs && now >= session.expiresAtMs && !session.wiped) {
+        console.info(
+          `[RETENTION_WATCHDOG] Job ${jobId} reached ${session.retentionSeconds}s post-ready retention ceiling. Stopping worker and cleaning outputs.`
+        );
+        await triggerFargateWipe(
+          jobId,
+          `Post-ready ${session.retentionSeconds}s retention period expired`
+        );
+        continue;
+      }
+
       if (
         session.stage !== 'ready' &&
         session.stage !== 'wiped' &&
         session.stage !== 'cancelled' &&
         session.stage !== 'failed'
       ) {
-        if (now - session.lastHeartbeatMs > 60000 && !session.cancellationInProgress) {
-          console.warn(`[ABANDONMENT_WATCHDOG] Job ${jobId} abandoned. Halting Fargate task ${session.taskArn}...`);
+        if (now - session.lastHeartbeatMs > HEARTBEAT_TIMEOUT_MS && !session.cancellationInProgress) {
+          console.warn(
+            `[ABANDONMENT_WATCHDOG] Job ${jobId} abandoned. Halting Fargate task ${session.taskArn}...`
+          );
           await cancelJobSafely(jobId, 'ABANDONMENT: 60s frontend heartbeat timeout');
-        } else if (now - session.startedAtMs > 10 * 60 * 1000 && !session.cancellationInProgress) {
-          console.warn(`[WALLCLOCK_WATCHDOG] Job ${jobId} exceeded 10-minute ceiling. Halting Fargate task ${session.taskArn}...`);
+        } else if (now - session.startedAtMs > MAX_JOB_WALL_MS && !session.cancellationInProgress) {
+          console.warn(
+            `[WALLCLOCK_WATCHDOG] Job ${jobId} exceeded 10-minute ceiling. Halting Fargate task ${session.taskArn}...`
+          );
           await cancelJobSafely(jobId, 'WALLCLOCK: Exceeded 10-minute limit');
         }
       }
 
       if (
-        (session.wiped || session.stage === 'wiped' || session.stage === 'cancelled' || session.stage === 'failed') &&
+        (session.wiped ||
+          session.stage === 'wiped' ||
+          session.stage === 'cancelled' ||
+          session.stage === 'failed') &&
         now - session.startedAtMs > 15 * 60 * 1000
       ) {
         liveJobs.delete(jobId);
