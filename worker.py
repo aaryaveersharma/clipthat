@@ -1435,16 +1435,21 @@ def _compute_subject_tracking_crop(
     clip_dur = max(1.0, end_sec - start_sec)
     sample_interval = 1.0 if clip_dur <= 60.0 else 1.5
     cascade_dir = getattr(getattr(cv2, "data", None), "haarcascades", "")
-    frontal = (
-        cv2.CascadeClassifier(os.path.join(cascade_dir, "haarcascade_frontalface_default.xml"))
-        if cascade_dir
-        else None
+    cascade_cls = getattr(cv2, "CascadeClassifier", None) or getattr(
+        getattr(cv2, "objdetect", None), "CascadeClassifier", None
     )
-    profile = (
-        cv2.CascadeClassifier(os.path.join(cascade_dir, "haarcascade_profileface.xml"))
-        if cascade_dir
-        else None
-    )
+    frontal = None
+    profile = None
+    if cascade_dir and callable(cascade_cls):
+        try:
+            f_path = os.path.join(cascade_dir, "haarcascade_frontalface_default.xml")
+            p_path = os.path.join(cascade_dir, "haarcascade_profileface.xml")
+            if os.path.exists(f_path):
+                frontal = cascade_cls(f_path)
+            if os.path.exists(p_path):
+                profile = cascade_cls(p_path)
+        except Exception as exc:
+            logger.warning("OpenCV haar cascade load warning: %s", exc)
 
     cap = cv2.VideoCapture(source_path)
     if not cap.isOpened():

@@ -34,7 +34,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir --upgrade "yt-dlp[default] @ https://github.com/yt-dlp/yt-dlp/archive/master.tar.gz" \
-    && find /usr/local/lib/python3.11/site-packages -type d \( -name "tests" -o -name "test" -o -name "__pycache__" \) -exec rm -rf {} + 2>/dev/null || true
+    && find /usr/local/lib/python3.11/site-packages -type d \( -name "tests" -o -name "test" -o -name "__pycache__" \) -exec rm -rf {} + 2>/dev/null || true \
+    && python3 -c "import cv2, numpy, os; c = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, 'haarcascade_frontalface_default.xml')); assert not c.empty(), 'Missing OpenCV haar cascades'"
 
 # Pre-download lightweight faster-whisper 'tiny' (discovery) + 'base' (clip word-sync) int8 models
 RUN mkdir -p /opt/whisper-models && python3 -c "from faster_whisper import WhisperModel; WhisperModel('tiny', device='cpu', compute_type='int8', download_root='/opt/whisper-models'); WhisperModel('base', device='cpu', compute_type='int8', download_root='/opt/whisper-models')" \
