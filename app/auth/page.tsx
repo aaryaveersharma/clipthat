@@ -5,7 +5,12 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { AuthFormCard } from '@/src/components/AuthFormCard';
-import { readPendingUrl, savePendingUrl, useAuth } from '@/src/components/AuthProvider';
+import {
+  readPendingUrl,
+  savePendingReferralCode,
+  savePendingUrl,
+  useAuth,
+} from '@/src/components/AuthProvider';
 
 function AuthPageContent() {
   const searchParams = useSearchParams();
@@ -16,8 +21,16 @@ function AuthPageContent() {
   const safeNext = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/dashboard';
   const queryUrl = searchParams.get('url') || '';
   const errorMsg = searchParams.get('error') || '';
+  const refCode = searchParams.get('ref') || '';
+  const modeParam = searchParams.get('mode') === 'signup' ? 'signup' : 'login';
 
   const [preservedUrl, setPreservedUrl] = useState(queryUrl);
+
+  useEffect(() => {
+    if (refCode) {
+      savePendingReferralCode(refCode);
+    }
+  }, [refCode]);
 
   useEffect(() => {
     if (queryUrl) {
@@ -41,26 +54,33 @@ function AuthPageContent() {
   }, [loading, user, safeNext, preservedUrl, router]);
 
   return (
-    <div className="min-h-screen bg-black text-white flex flex-col justify-between px-4 sm:px-6 py-8">
-      <div className="mx-auto w-full max-w-[1120px]">
+    <div className="sandy-blue-white-canvas relative min-h-screen text-[#141A12] flex flex-col justify-between px-4 sm:px-6 py-7 overflow-x-clip">
+      <div
+        aria-hidden="true"
+        className="grain-texture pointer-events-none fixed inset-x-0 top-0 h-[560px] opacity-28 z-0"
+      />
+
+      <div className="relative z-10 mx-auto w-full max-w-[1120px] flex items-center justify-between">
         <Link
           href="/"
-          className="inline-flex items-center gap-2 text-sm text-neutral-400 hover:text-white transition-colors min-h-[40px]"
+          className="inline-flex items-center gap-2 rounded-full bg-white/85 hover:bg-white px-4 py-2 text-xs font-medium text-[#141A12] shadow-sm transition-colors min-h-[40px]"
         >
-          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Back to ClipThat</span>
         </Link>
       </div>
 
-      <main className="mx-auto w-full flex flex-col items-center justify-center py-8">
+      <main className="relative z-10 mx-auto w-full flex flex-col items-center justify-center py-6 sm:py-10">
         <AuthFormCard
           nextPath={safeNext}
           preservedUrl={preservedUrl}
+          initialMode={modeParam}
+          referralCode={refCode}
           initialError={errorMsg}
         />
       </main>
 
-      <footer className="mx-auto w-full max-w-[1120px] text-center text-xs text-neutral-600">
+      <footer className="relative z-10 mx-auto w-full max-w-[1120px] text-center text-xs text-[#141A12]/55">
         ClipThat · Automated Vertical Shorts &amp; Caption Studio
       </footer>
     </div>
@@ -71,7 +91,7 @@ export default function AuthPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-black text-white flex items-center justify-center text-sm text-neutral-400">
+        <div className="sandy-blue-white-canvas min-h-screen flex items-center justify-center text-sm text-[#141A12]">
           Loading authentication...
         </div>
       }

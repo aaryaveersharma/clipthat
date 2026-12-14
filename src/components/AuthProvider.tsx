@@ -4,6 +4,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import type { PublicUserProfile, SubtitleCustomization, TokenLedgerEntry } from '@/src/shared/types';
 
 export const PENDING_URL_STORAGE_KEY = 'clipthat_pending_youtube_url_v1';
+export const PENDING_REF_STORAGE_KEY = 'clipthat_pending_ref_code_v1';
 
 export function savePendingUrl(url: string): void {
   const trimmed = url.trim();
@@ -37,10 +38,39 @@ export function clearPendingUrl(): void {
   }
 }
 
+export function savePendingReferralCode(code: string): void {
+  const clean = code.trim().toUpperCase();
+  if (!clean) return;
+  try {
+    window.sessionStorage.setItem(PENDING_REF_STORAGE_KEY, clean);
+    document.cookie = `clipthat_ref_code=${encodeURIComponent(clean)}; Path=/; Max-Age=3600; SameSite=Lax`;
+  } catch {
+    // Ignore
+  }
+}
+
+export function readPendingReferralCode(): string {
+  try {
+    return (window.sessionStorage.getItem(PENDING_REF_STORAGE_KEY) || '').trim().toUpperCase();
+  } catch {
+    return '';
+  }
+}
+
+export function clearPendingReferralCode(): void {
+  try {
+    window.sessionStorage.removeItem(PENDING_REF_STORAGE_KEY);
+    document.cookie = 'clipthat_ref_code=; Path=/; Max-Age=0; SameSite=Lax';
+  } catch {
+    // Ignore
+  }
+}
+
 interface AuthContextValue {
   user: PublicUserProfile | null;
   ledger: TokenLedgerEntry[];
   loading: boolean;
+  supabaseConfigured: boolean;
   googleOAuthConfigured: boolean;
   refreshUser: () => Promise<PublicUserProfile | null>;
   logout: () => Promise<void>;
@@ -57,6 +87,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<PublicUserProfile | null>(null);
   const [ledger, setLedger] = useState<TokenLedgerEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [supabaseConfigured, setSupabaseConfigured] = useState(true);
   const [googleOAuthConfigured, setGoogleOAuthConfigured] = useState(false);
 
   const refreshUser = useCallback(async (): Promise<PublicUserProfile | null> => {
@@ -71,8 +102,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authenticated: boolean;
         user: PublicUserProfile | null;
         ledger?: TokenLedgerEntry[];
+        supabaseConfigured?: boolean;
         googleOAuthConfigured?: boolean;
       };
+      setSupabaseConfigured(data.supabaseConfigured !== false);
       setGoogleOAuthConfigured(Boolean(data.googleOAuthConfigured));
       if (data.authenticated && data.user) {
         setUser(data.user);
@@ -131,6 +164,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         ledger,
         loading,
+        supabaseConfigured,
         googleOAuthConfigured,
         refreshUser,
         logout,

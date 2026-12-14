@@ -13,7 +13,7 @@ import {
   getPostReadyRetentionSeconds,
   sanitizeSubtitleSettings,
 } from '@/src/shared/clipthat-config';
-import { refundTokensForJob, updateGenerationRecord } from '@/src/lib/clipthat-store';
+import { refundTokensForJob, updateGenerationRecord } from '@/src/lib/supabase-store';
 import type { CostAuditMetrics, LiveJobStatus, SubtitleCustomization } from '@/src/shared/types';
 
 export const USAGE_FILE = '/tmp/clipforge_monthly_usage.json';
@@ -573,7 +573,7 @@ export async function triggerFargateWipe(jobId: string, reason = 'Retention wind
     // Ignore stop errors if task already exited cleanly
   }
 
-  updateGenerationRecord(jobId, {
+  await updateGenerationRecord(jobId, {
     status: 'expired',
     stage: 'wiped',
     zipReady: false,
@@ -649,14 +649,14 @@ export async function cancelJobSafely(
   session.statusHistory.push({ stage: 'cancelled', timestampMs: Date.now() });
 
   if (session.userId) {
-    refundTokensForJob({
+    await refundTokensForJob({
       userId: session.userId,
       jobId,
       ratio: 1.0,
       reason: `Job cancelled: ${reason}`,
     });
   }
-  updateGenerationRecord(jobId, {
+  await updateGenerationRecord(jobId, {
     status: 'cancelled',
     stage: 'cancelled',
     zipReady: false,

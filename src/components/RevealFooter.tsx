@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 
 export function RevealFooter() {
   return (
@@ -17,14 +18,38 @@ export function RevealFooter() {
       />
 
       <div className="relative z-10 mx-auto max-w-[1120px] px-5 sm:px-8 pt-16 pb-10 sm:pt-20 sm:pb-12">
-        <div className="pb-10 border-b border-white/25">
+        <div className="pb-10 border-b border-white/25 flex flex-col md:flex-row md:items-end justify-between gap-8">
           <div className="max-w-md">
-            <h2 className="font-display text-3xl sm:text-4xl font-medium tracking-[-0.028em] text-white">
-              ClipThat
-            </h2>
-            <p className="mt-3 text-sm sm:text-base text-white/85 leading-relaxed">
+            <div className="inline-flex items-center rounded-2xl bg-white px-4 py-2 shadow-sm">
+              <img
+                src="/assets/clipthat-logo.png"
+                alt="ClipThat"
+                width={1274}
+                height={296}
+                className="h-7 sm:h-8 w-auto object-contain block"
+              />
+            </div>
+            <p className="mt-4 text-sm sm:text-base text-white/88 leading-relaxed">
               Turn long-form videos into crisp, captioned vertical clips ready for every short-form feed.
             </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs sm:text-sm text-white/90">
+            <Link href="/dashboard" className="hover:text-white underline-offset-4 hover:underline">
+              Dashboard
+            </Link>
+            <Link href="/referral" className="hover:text-white underline-offset-4 hover:underline">
+              Refer &amp; Earn
+            </Link>
+            <Link href="/clipper-hub" className="hover:text-white underline-offset-4 hover:underline">
+              Clipper Hub
+            </Link>
+            <Link href="/buy-tokens" className="hover:text-white underline-offset-4 hover:underline">
+              Buy Tokens
+            </Link>
+            <Link href="/support" className="hover:text-white underline-offset-4 hover:underline">
+              Support
+            </Link>
           </div>
         </div>
 

@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
 import {
-  getAuthenticatedUser,
+  getAuthenticatedUserProfile,
   getGenerationRecord,
   refundTokensForJob,
   updateGenerationRecord,
-} from '@/src/lib/clipthat-store';
+} from '@/src/lib/supabase-store';
 import {
   getEnvConfig,
   liveJobs,
@@ -26,8 +26,8 @@ export async function GET(
 ) {
   try {
     const { jobId } = await context.params;
-    const authUser = getAuthenticatedUser(request);
-    const savedGen = getGenerationRecord(jobId);
+    const authUser = await getAuthenticatedUserProfile().catch(() => null);
+    const savedGen = await getGenerationRecord(jobId);
 
     if (savedGen && (!authUser || savedGen.userId !== authUser.id)) {
       return NextResponse.json(
@@ -131,14 +131,14 @@ export async function GET(
         'Runaway job exceeded 10-minute server wall-clock ceiling'
       );
       if (session.userId) {
-        refundTokensForJob({
+        await refundTokensForJob({
           userId: session.userId,
           jobId,
           ratio: 1.0,
           reason: 'Refunded: generation exceeded 10-minute processing limit',
         });
       }
-      updateGenerationRecord(jobId, {
+      await updateGenerationRecord(jobId, {
         status: 'failed',
         stage: 'failed',
         zipReady: false,
@@ -169,14 +169,14 @@ export async function GET(
       );
       if (status === 'STOPPED') {
         if (session.userId) {
-          refundTokensForJob({
+          await refundTokensForJob({
             userId: session.userId,
             jobId,
             ratio: 1.0,
             reason: `Refunded: ${stoppedReason || 'Fargate task stopped unexpectedly'}`,
           });
         }
-        updateGenerationRecord(jobId, {
+        await updateGenerationRecord(jobId, {
           status: 'failed',
           stage: 'failed',
           zipReady: false,
@@ -246,14 +246,14 @@ export async function GET(
           data.credits_refund_ratio > 0 &&
           session.userId
         ) {
-          refundTokensForJob({
+          await refundTokensForJob({
             userId: session.userId,
             jobId,
             ratio: data.credits_refund_ratio,
             reason: 'Partial generation refund for unrendered Shorts',
           });
         }
-        updateGenerationRecord(jobId, {
+        await updateGenerationRecord(jobId, {
           status: 'completed',
           stage: 'ready',
           message: data.message,
@@ -265,7 +265,7 @@ export async function GET(
         });
       } else if (data.stage === 'failed') {
         if (session.userId) {
-          refundTokensForJob({
+          await refundTokensForJob({
             userId: session.userId,
             jobId,
             ratio:
@@ -275,7 +275,7 @@ export async function GET(
             reason: `Refunded: ${data.error || data.message || 'Generation failed'}`,
           });
         }
-        updateGenerationRecord(jobId, {
+        await updateGenerationRecord(jobId, {
           status: 'failed',
           stage: 'failed',
           zipReady: false,
@@ -284,7 +284,7 @@ export async function GET(
         liveJobs.delete(jobId);
       } else if (data.wiped) {
         session.wiped = true;
-        updateGenerationRecord(jobId, {
+        await updateGenerationRecord(jobId, {
           status: 'expired',
           stage: 'wiped',
           zipReady: false,
@@ -293,7 +293,7 @@ export async function GET(
         });
         liveJobs.delete(jobId);
       } else {
-        updateGenerationRecord(jobId, {
+        await updateGenerationRecord(jobId, {
           stage: session.stage,
           message: data.message,
           generatedShorts: data.generated_shorts ?? 0,
@@ -320,7 +320,7 @@ export async function GET(
       if (status === 'STOPPED') {
         if (session.stage === 'ready' || session.stage === 'wiped') {
           session.wiped = true;
-          updateGenerationRecord(jobId, {
+          await updateGenerationRecord(jobId, {
             status: 'expired',
             stage: 'wiped',
             zipReady: false,
@@ -340,14 +340,14 @@ export async function GET(
           });
         }
         if (session.userId) {
-          refundTokensForJob({
+          await refundTokensForJob({
             userId: session.userId,
             jobId,
             ratio: 1.0,
             reason: `Refunded: ${stoppedReason || 'Worker exited before completion'}`,
           });
         }
-        updateGenerationRecord(jobId, {
+        await updateGenerationRecord(jobId, {
           status: 'failed',
           stage: 'failed',
           zipReady: false,

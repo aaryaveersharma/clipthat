@@ -26,9 +26,7 @@ body {
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
-/* Continuous diagonal sandy-yellow -> organic sage-green canvas:
-   Hero immediately displays both warm sandy yellow (top-left/upper) and sage green (right/center),
-   transitioning cleanly after the URL input into consistent muted sage green all the way down. */
+/* Landing page canvas: continuous warm sandy-yellow -> organic sage-green */
 .sandy-canvas-base {
   background-color: #62824d;
   background-image:
@@ -55,24 +53,7 @@ body {
     );
 }
 
-/* Buy Tokens: Green-only muted sage canvas with organic sand variation (NO yellow blend) */
-.sandy-green-only-canvas {
-  background-color: #60804b;
-  background-image:
-    radial-gradient(
-      80% 420px at 18% 12%,
-      rgba(116, 150, 92, 0.72) 0%,
-      transparent 70%
-    ),
-    radial-gradient(
-      75% 460px at 86% 78%,
-      rgba(82, 114, 63, 0.75) 0%,
-      transparent 75%
-    ),
-    linear-gradient(180deg, #688953 0%, #60804b 55%, #557442 100%);
-}
-
-/* Clipper Hub: RevealFooter-inspired sandy blue transitioning cleanly into crisp white */
+/* Internal pages standard canvas: exact Clipper Hub sandy blue transitioning cleanly into crisp white */
 .sandy-blue-white-canvas {
   background-color: #ffffff;
   background-image:
@@ -97,7 +78,106 @@ body {
     );
 }
 
-/* Lightweight GPU-only subtle atmospheric drift inside the hero (zero blur filters) */
+/* Global ClipThat Button System (Reference 1 proportions, outer rim, soft lower-edge polish) */
+.btn-clipthat-black {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 48px;
+  padding: 0.72rem 1.75rem;
+  border-radius: 17px;
+  border: 2px solid #c9cbd0;
+  background: linear-gradient(180deg, #1b1c1f 0%, #0d0e11 72%, #181a1f 100%);
+  color: #ffffff;
+  font-family: var(--font-display), var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  box-shadow:
+    0 6px 18px rgba(13, 15, 20, 0.14),
+    inset 0 -5px 10px rgba(255, 255, 255, 0.08);
+  transition: transform 150ms ease, box-shadow 150ms ease, filter 150ms ease;
+  cursor: pointer;
+}
+
+.btn-clipthat-black:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+  box-shadow:
+    0 10px 24px rgba(13, 15, 20, 0.2),
+    inset 0 -5px 10px rgba(255, 255, 255, 0.12);
+}
+
+.btn-clipthat-black:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.btn-clipthat-black:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.btn-clipthat-blue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 48px;
+  padding: 0.72rem 1.75rem;
+  border-radius: 17px;
+  border: 2px solid #c4d7fb;
+  background: linear-gradient(180deg, #1974ff 0%, #0b60eb 74%, #1e73fb 100%);
+  color: #ffffff;
+  font-family: var(--font-display), var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  box-shadow:
+    0 8px 20px rgba(20, 92, 224, 0.24),
+    inset 0 -5px 10px rgba(255, 255, 255, 0.14);
+  transition: transform 150ms ease, box-shadow 150ms ease, filter 150ms ease;
+  cursor: pointer;
+}
+
+.btn-clipthat-blue:hover:not(:disabled) {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+  box-shadow:
+    0 10px 24px rgba(20, 92, 224, 0.3),
+    inset 0 -5px 10px rgba(255, 255, 255, 0.18);
+}
+
+.btn-clipthat-blue:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.btn-clipthat-blue:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-clipthat-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  padding: 0.65rem 1.35rem;
+  border-radius: 15px;
+  border: 1.5px solid rgba(20, 26, 18, 0.14);
+  background: rgba(255, 255, 255, 0.88);
+  color: #141a12;
+  font-family: var(--font-display), var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  font-weight: 500;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+  cursor: pointer;
+}
+
+.btn-clipthat-secondary:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: rgba(20, 26, 18, 0.28);
+}
+
+/* Lightweight GPU-only subtle atmospheric drift inside the hero */
 @keyframes hero-ambient-drift {
   0%,
   100% {
@@ -122,23 +202,17 @@ body {
   pointer-events: none;
 }
 
-/* Pre-rendered lossless sand/film grain PNG — zero SVG filter shader cost */
+/* Pre-rendered lossless sand/film grain PNG */
 .grain-texture {
   background-image: url('/assets/grain-tile.png');
   background-repeat: repeat;
   background-size: 256px 256px;
 }
 
-/* Lightweight desktop wheel card angle helpers */
+/* Gentle non-rotating desktop stagger for Why Choose Us cards */
 @media (min-width: 768px) {
-  .wheel-card-left {
-    transform: rotate(-1.5deg);
-  }
-  .wheel-card-center {
-    transform: translateY(34px);
-  }
-  .wheel-card-right {
-    transform: rotate(1.5deg);
+  .stagger-card-center {
+    transform: translateY(22px);
   }
 }
 

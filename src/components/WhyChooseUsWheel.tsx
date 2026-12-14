@@ -4,7 +4,7 @@ import React, { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, ArrowRight, Captions, Coins, Wand2 } from 'lucide-react';
 
-interface WheelCardData {
+interface FeatureCardData {
   id: string;
   title: string;
   description: string;
@@ -13,7 +13,7 @@ interface WheelCardData {
   desktopClass: string;
 }
 
-const WHEEL_CARDS: WheelCardData[] = [
+const FEATURE_CARDS: FeatureCardData[] = [
   {
     id: 'affordable-pricing',
     title: 'Affordable Pricing',
@@ -21,7 +21,7 @@ const WHEEL_CARDS: WheelCardData[] = [
       'Professional short-form content creation without expensive editing subscriptions or hiring dedicated editors.',
     icon: 'coins',
     flowerVariant: 'petals',
-    desktopClass: 'wheel-card-left',
+    desktopClass: '',
   },
   {
     id: 'ai-clip-gen',
@@ -30,7 +30,7 @@ const WHEEL_CARDS: WheelCardData[] = [
       'Automatically discover interesting moments from long-form videos and turn them into engaging short clips.',
     icon: 'wand',
     flowerVariant: 'burst',
-    desktopClass: 'wheel-card-center',
+    desktopClass: 'stagger-card-center',
   },
   {
     id: 'auto-captions',
@@ -39,17 +39,17 @@ const WHEEL_CARDS: WheelCardData[] = [
       'Generate synchronized subtitles and beautifully styled captions without manually editing every clip.',
     icon: 'captions',
     flowerVariant: 'rings',
-    desktopClass: 'wheel-card-right',
+    desktopClass: '',
   },
 ];
 
-function CardIcon({ kind }: { kind: WheelCardData['icon'] }) {
+function CardIcon({ kind }: { kind: FeatureCardData['icon'] }) {
   if (kind === 'coins') return <Coins className="w-5 h-5" aria-hidden="true" />;
   if (kind === 'wand') return <Wand2 className="w-5 h-5" aria-hidden="true" />;
   return <Captions className="w-5 h-5" aria-hidden="true" />;
 }
 
-function CardFlowerSvg({ variant }: { variant: WheelCardData['flowerVariant'] }) {
+function CardFlowerSvg({ variant }: { variant: FeatureCardData['flowerVariant'] }) {
   if (variant === 'petals') {
     return (
       <svg
@@ -115,9 +115,9 @@ export function WhyChooseUsWheel() {
   const touchStartX = useRef<number | null>(null);
 
   const goNext = () => {
-    if (mobileIdx >= WHEEL_CARDS.length - 1) return;
+    if (mobileIdx >= FEATURE_CARDS.length - 1) return;
     setDirection(1);
-    setMobileIdx((i) => Math.min(WHEEL_CARDS.length - 1, i + 1));
+    setMobileIdx((i) => Math.min(FEATURE_CARDS.length - 1, i + 1));
   };
 
   const goPrev = () => {
@@ -142,7 +142,7 @@ export function WhyChooseUsWheel() {
     }
   };
 
-  const currentMobileCard = WHEEL_CARDS[mobileIdx];
+  const currentMobileCard = FEATURE_CARDS[mobileIdx];
 
   return (
     <section
@@ -158,12 +158,12 @@ export function WhyChooseUsWheel() {
         </p>
       </div>
 
-      {/* Desktop: Preserved 3-Card Staggered Wheel Layout */}
+      {/* Desktop: Clean Staggered Grid with subtle vertical lift (zero wheel/rotation tilt) */}
       <div className="hidden md:grid mt-14 grid-cols-3 gap-6 lg:gap-8 items-start pb-10">
-        {WHEEL_CARDS.map((card) => (
+        {FEATURE_CARDS.map((card) => (
           <article
             key={card.id}
-            className={`${card.desktopClass} relative rounded-[28px] bg-[#F5F1E8] border border-black/[0.06] px-7 py-14 text-center shadow-[0_18px_44px_rgba(18,28,16,0.14)] overflow-hidden transition-transform duration-300 ease-out hover:-translate-y-1`}
+            className={`${card.desktopClass} relative rounded-[28px] bg-[#F5F1E8] border border-black/[0.06] px-7 py-14 text-center shadow-[0_18px_44px_rgba(18,28,16,0.14)] overflow-hidden transition-[transform,box-shadow] duration-300 ease-out hover:-translate-y-1.5 hover:shadow-[0_24px_52px_rgba(18,28,16,0.18)]`}
           >
             <CardFlowerSvg variant={card.flowerVariant} />
             <div className="relative z-10 flex flex-col items-center">
@@ -181,28 +181,32 @@ export function WhyChooseUsWheel() {
         ))}
       </div>
 
-      {/* Mobile: Single-Card Interactive Wheel Carousel with Touch Swipe */}
+      {/* Mobile: Smooth horizontal movement, soft fade & light blur (no wheel spin or rotation) */}
       <div
         className="md:hidden mt-10"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
         <div className="relative overflow-hidden rounded-[28px]">
-          <AnimatePresence mode="popLayout" initial={false}>
+          <AnimatePresence mode="wait" initial={false}>
             <motion.article
               key={currentMobileCard.id}
               initial={{
                 opacity: 0,
-                x: direction > 0 ? 56 : -56,
-                rotate: direction > 0 ? 2.5 : -2.5,
+                x: direction > 0 ? 28 : -28,
+                filter: 'blur(4px)',
               }}
-              animate={{ opacity: 1, x: 0, rotate: 0 }}
+              animate={{
+                opacity: 1,
+                x: 0,
+                filter: 'blur(0px)',
+              }}
               exit={{
                 opacity: 0,
-                x: direction > 0 ? -56 : 56,
-                rotate: direction > 0 ? -2.5 : 2.5,
+                x: direction > 0 ? -28 : 28,
+                filter: 'blur(4px)',
               }}
-              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
               className="relative rounded-[28px] bg-[#F5F1E8] border border-black/[0.06] px-7 py-12 text-center shadow-[0_16px_38px_rgba(18,28,16,0.16)] overflow-hidden"
             >
               <CardFlowerSvg variant={currentMobileCard.flowerVariant} />
@@ -221,12 +225,11 @@ export function WhyChooseUsWheel() {
           </AnimatePresence>
         </div>
 
-        {/* Exact Button Sequence Underneath Single Card */}
         <div
           className={`mt-5 flex items-center ${
             mobileIdx === 0
               ? 'justify-end'
-              : mobileIdx === WHEEL_CARDS.length - 1
+              : mobileIdx === FEATURE_CARDS.length - 1
               ? 'justify-start'
               : 'justify-between'
           }`}
@@ -243,7 +246,7 @@ export function WhyChooseUsWheel() {
             </button>
           )}
 
-          {mobileIdx < WHEEL_CARDS.length - 1 && (
+          {mobileIdx < FEATURE_CARDS.length - 1 && (
             <button
               type="button"
               onClick={goNext}

@@ -1,6 +1,6 @@
 import type { SubtitleCustomization } from '@/src/shared/types';
 
-// Central server-side post-ready video retention policy (temporary 5-minute lifetime until Azure storage is added)
+// Central server-side post-ready video retention policy (temporary 5-minute lifetime)
 export const DEFAULT_POST_READY_RETENTION_SECONDS = 300;
 
 export function getPostReadyRetentionSeconds(): number {
@@ -21,9 +21,17 @@ export const MILLITOKENS_PER_SHORT = 200; // 0.2 tokens exact integer representa
 export const MIN_PURCHASE_INR = 99;
 export const MAX_PURCHASE_INR = 10000;
 
-// Clipper Hub allowances
-export const CLIPPER_HUB_INITIAL_CREDITS = 1;
-export const CLIPPER_HUB_MAX_CREDITS = 50;
+// Referral configuration: payout remains disabled until conflicting policy is resolved
+export const REFERRAL_MAX_TOKENS = 10;
+export const REFERRAL_SIGNUP_TOKENS = 5;
+export const REFERRAL_FIRST_TOPUP_TOKENS = 5;
+
+export function isReferralRewardsEnabled(): boolean {
+  if (typeof process !== 'undefined' && process.env?.REFERRAL_REWARDS_ENABLED) {
+    return process.env.REFERRAL_REWARDS_ENABLED.trim().toLowerCase() === 'true';
+  }
+  return false;
+}
 
 export function shortsToTokens(shortsCount: number): number {
   const clamped = Math.max(1, Math.min(5, Math.round(shortsCount)));
@@ -180,10 +188,8 @@ export function sanitizeSubtitleSettings(
       : DEFAULT_SUBTITLE_SETTINGS.size;
 
   const bgBox = Boolean(input.bgBox);
-  const subjectTracking =
-    typeof input.subjectTracking === 'boolean'
-      ? input.subjectTracking
-      : DEFAULT_SUBTITLE_SETTINGS.subjectTracking;
+  // Subject tracking is a core permanent feature on ClipThat
+  const subjectTracking = true;
 
   return {
     fontFamily,

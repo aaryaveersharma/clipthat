@@ -1,39 +1,82 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, Loader2 } from 'lucide-react';
-import { savePendingUrl, useAuth } from '@/src/components/AuthProvider';
+import { AnimatePresence, motion } from 'motion/react';
+import { Eye, EyeOff, Loader2, Lock, Mail, User } from 'lucide-react';
+import {
+  readPendingReferralCode,
+  savePendingReferralCode,
+  savePendingUrl,
+  useAuth,
+} from '@/src/components/AuthProvider';
 
 interface AuthFormCardProps {
   nextPath: string;
   preservedUrl?: string;
+  initialMode?: 'login' | 'signup';
+  referralCode?: string;
   initialError?: string;
   onSuccess?: () => void;
-  headingOverride?: string;
-  subheadingOverride?: string;
+}
+
+function GoogleMulticolorMark() {
+  return (
+    <svg className="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.48 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.04v3.14C3.05 21.14 7.21 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.03 14.02A7.18 7.18 0 0 1 4.65 12c0-.7.13-1.38.38-2.02V6.84H1.04A11.98 11.98 0 0 0 0 12c0 1.93.46 3.76 1.04 5.16l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.79 0 3.4.62 4.67 1.82l3.5-3.5C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.86 1.04 6.84l3.99 3.14C6.01 6.94 8.76 4.75 12 4.75Z"
+      />
+    </svg>
+  );
 }
 
 export function AuthFormCard({
   nextPath,
   preservedUrl = '',
+  initialMode = 'login',
+  referralCode = '',
   initialError = '',
   onSuccess,
-  headingOverride,
-  subheadingOverride,
 }: AuthFormCardProps) {
   const router = useRouter();
-  const { refreshUser, googleOAuthConfigured } = useAuth();
+  const { refreshUser, supabaseConfigured } = useAuth();
 
-  const [mode, setMode] = useState<'login' | 'signup'>('signup');
+  const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(initialError);
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
+
+  useEffect(() => {
+    if (referralCode.trim()) {
+      savePendingReferralCode(referralCode);
+    }
+  }, [referralCode]);
 
   const buildDestination = (): string => {
-    const cleanNext = nextPath.startsWith('/') ? nextPath : '/dashboard';
+    const cleanNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/dashboard';
     if (preservedUrl && cleanNext.startsWith('/dashboard')) {
       savePendingUrl(preservedUrl);
       const joinChar = cleanNext.includes('?') ? '&' : '?';
@@ -46,6 +89,7 @@ export function AuthFormCard({
     e.preventDefault();
     if (submitting) return;
     setError('');
+    setNotice('');
 
     if (mode === 'signup' && name.trim().length < 2) {
       setError('Please enter your name (at least 2 characters).');
@@ -62,20 +106,42 @@ export function AuthFormCard({
 
     setSubmitting(true);
     try {
+      const activeRef = (referralCode || readPendingReferralCode()).trim().toUpperCase();
       const endpoint = mode === 'signup' ? '/api/auth/register' : '/api/auth/login';
       const payload =
         mode === 'signup'
-          ? { name: name.trim(), email: email.trim(), password }
-          : { email: email.trim(), password };
+          ? {
+              name: name.trim(),
+              email: email.trim(),
+              password,
+              ...(activeRef ? { referralCode: activeRef } : {}),
+            }
+          : {
+              email: email.trim(),
+              password,
+              rememberMe,
+            };
 
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as { detail?: string };
+      const data = (await res.json()) as {
+        detail?: string;
+        requiresEmailVerification?: boolean;
+      };
+
       if (!res.ok) {
         setError(data.detail || 'Authentication failed. Please check your details.');
+        return;
+      }
+
+      if (data.requiresEmailVerification) {
+        setNotice(
+          data.detail ||
+            'Account created. Please check your inbox and confirm your email address before signing in.'
+        );
         return;
       }
 
@@ -92,52 +158,50 @@ export function AuthFormCard({
 
   const handleGoogleContinue = () => {
     const dest = buildDestination();
-    window.location.href = `/api/auth/google?next=${encodeURIComponent(dest)}`;
+    const activeRef = (referralCode || readPendingReferralCode()).trim().toUpperCase();
+    const params = new URLSearchParams({ next: dest });
+    if (activeRef) params.set('ref', activeRef);
+    window.location.href = `/api/auth/google?${params.toString()}`;
   };
 
   return (
-    <div className="w-full max-w-[420px] rounded-2xl border border-white/12 bg-[#09090B] p-6 sm:p-8 text-white shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
+    <div className="w-full max-w-[420px] rounded-[28px] border border-black/[0.08] bg-white p-6 sm:p-8 text-[#141A12] shadow-[0_24px_70px_rgba(16,36,78,0.14)]">
+      {/* Official ClipThat PNG Logo + Heading */}
       <div className="mb-6">
-        <p className="font-display text-lg font-semibold tracking-tight text-white">ClipThat</p>
-        <h1 className="mt-3 font-display text-2xl sm:text-[28px] font-medium tracking-[-0.025em] text-white text-balance">
-          {headingOverride ||
-            (mode === 'signup' ? 'Create your account' : 'Welcome back')}
-        </h1>
-        <p className="mt-1.5 text-sm text-neutral-400 leading-relaxed">
-          {subheadingOverride ||
-            (nextPath.includes('clipper-hub')
-              ? 'Sign in to claim your Clipper Hub ID and earn promotional credits.'
-              : 'Continue to configure vertical Shorts, custom captions, and downloads.')}
-        </p>
+        <img
+          src="/assets/clipthat-logo.png"
+          alt="ClipThat"
+          width={1274}
+          height={296}
+          className="h-6 w-auto object-contain block"
+        />
+
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={mode}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <h1 className="mt-5 font-display text-[28px] sm:text-[31px] font-semibold tracking-[-0.028em] text-[#141A12] leading-tight">
+              {mode === 'login' ? 'Welcome Back' : 'Create Account'}
+            </h1>
+            <p className="mt-1.5 text-sm text-[#141A12]/68 leading-relaxed">
+              {mode === 'login'
+                ? 'Sign in to configure Shorts, custom captions, and downloads.'
+                : 'Start turning long-form YouTube videos into vertical Shorts.'}
+            </p>
+          </motion.div>
+        </AnimatePresence>
       </div>
 
-      {preservedUrl && nextPath.startsWith('/dashboard') && (
-        <div className="mb-5 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-xs text-neutral-300">
-          <p className="text-neutral-500">Preserved link ready after sign-in</p>
-          <p className="mt-0.5 font-mono text-white truncate">{preservedUrl}</p>
-        </div>
-      )}
-
-      {/* Clear Login & Sign Up Tab Switcher */}
+      {/* Mode Switcher Tabs (matching Reference 5 proportions cleanly) */}
       <div
         role="tablist"
         aria-label="Authentication mode"
-        className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.05] border border-white/10 p-1 mb-5"
+        className="grid grid-cols-2 gap-1 rounded-xl bg-[#F3F6FA] p-1 mb-5"
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'signup'}
-          onClick={() => {
-            setMode('signup');
-            setError('');
-          }}
-          className={`py-2 rounded-lg text-xs font-medium transition-colors min-h-[40px] cursor-pointer ${
-            mode === 'signup' ? 'bg-white text-black' : 'text-neutral-400 hover:text-white'
-          }`}
-        >
-          Sign Up
-        </button>
         <button
           type="button"
           role="tab"
@@ -145,117 +209,191 @@ export function AuthFormCard({
           onClick={() => {
             setMode('login');
             setError('');
+            setNotice('');
           }}
-          className={`py-2 rounded-lg text-xs font-medium transition-colors min-h-[40px] cursor-pointer ${
-            mode === 'login' ? 'bg-white text-black' : 'text-neutral-400 hover:text-white'
+          className={`min-h-[38px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            mode === 'login'
+              ? 'bg-white text-[#141A12] shadow-sm'
+              : 'text-[#141A12]/60 hover:text-[#141A12]'
           }`}
         >
-          Log In
+          Sign In
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'signup'}
+          onClick={() => {
+            setMode('signup');
+            setError('');
+            setNotice('');
+          }}
+          className={`min-h-[38px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            mode === 'signup'
+              ? 'bg-white text-[#141A12] shadow-sm'
+              : 'text-[#141A12]/60 hover:text-[#141A12]'
+          }`}
+        >
+          Sign Up
         </button>
       </div>
 
-      {/* Continue with Google */}
-      <button
-        type="button"
-        onClick={handleGoogleContinue}
-        className="w-full min-h-[44px] rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] px-4 py-2.5 text-sm font-medium text-white flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
-      >
-        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            fill="#EA4335"
-            d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.9-5.4 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.5 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"
-          />
-        </svg>
-        <span>Continue with Google</span>
-      </button>
-
-      {!googleOAuthConfigured && (
-        <p className="mt-2 text-[11px] text-neutral-500 text-center">
-          Google OAuth requires server client keys; email sign-up works immediately.
-        </p>
+      {!supabaseConfigured && (
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed">
+          Supabase authentication variables are not configured in this environment yet. Requests will return an explicit server status.
+        </div>
       )}
-
-      <div className="my-5 flex items-center gap-3 text-xs text-neutral-600">
-        <div className="h-px flex-1 bg-white/10" />
-        <span>or continue with email</span>
-        <div className="h-px flex-1 bg-white/10" />
-      </div>
 
       {error && (
         <div
           role="alert"
-          className="mb-4 rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200 leading-relaxed"
+          className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 leading-relaxed"
         >
           {error}
+        </div>
+      )}
+
+      {notice && (
+        <div
+          role="status"
+          className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 leading-relaxed"
+        >
+          {notice}
         </div>
       )}
 
       <form onSubmit={handleSubmit} className="space-y-3.5">
         {mode === 'signup' && (
           <div>
-            <label htmlFor="auth-name" className="block text-xs font-medium text-neutral-300 mb-1.5">
-              Name
+            <label htmlFor="auth-name" className="sr-only">
+              Full Name
             </label>
-            <input
-              id="auth-name"
-              type="text"
-              required
-              autoComplete="name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Aaryaveer Sharma"
-              className="w-full min-h-[44px] rounded-xl border border-white/14 bg-black px-3.5 py-2 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-white/45 transition-colors"
-            />
+            <div className="relative flex items-center">
+              <User className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 pointer-events-none" />
+              <input
+                id="auth-name"
+                type="text"
+                required
+                autoComplete="name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Your full name"
+                className="w-full min-h-[46px] rounded-xl bg-[#F3F6FA] border border-transparent focus:border-[#0D62EB] focus:bg-white pl-10 pr-3.5 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors"
+              />
+            </div>
           </div>
         )}
 
         <div>
-          <label htmlFor="auth-email" className="block text-xs font-medium text-neutral-300 mb-1.5">
-            Email
+          <label htmlFor="auth-email" className="sr-only">
+            Email Address
           </label>
-          <input
-            id="auth-email"
-            type="email"
-            required
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
-            className="w-full min-h-[44px] rounded-xl border border-white/14 bg-black px-3.5 py-2 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-white/45 transition-colors"
-          />
+          <div className="relative flex items-center">
+            <Mail className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 pointer-events-none" />
+            <input
+              id="auth-email"
+              type="email"
+              required
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="w-full min-h-[46px] rounded-xl bg-[#F3F6FA] border border-transparent focus:border-[#0D62EB] focus:bg-white pl-10 pr-3.5 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors"
+            />
+          </div>
         </div>
 
         <div>
-          <label htmlFor="auth-password" className="block text-xs font-medium text-neutral-300 mb-1.5">
+          <label htmlFor="auth-password" className="sr-only">
             Password
           </label>
-          <input
-            id="auth-password"
-            type="password"
-            required
-            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Minimum 6 characters"
-            className="w-full min-h-[44px] rounded-xl border border-white/14 bg-black px-3.5 py-2 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-white/45 transition-colors"
-          />
+          <div className="relative flex items-center">
+            <Lock className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 pointer-events-none" />
+            <input
+              id="auth-password"
+              type={showPassword ? 'text' : 'password'}
+              required
+              autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={mode === 'signup' ? 'Create password (min. 6 chars)' : 'Password'}
+              className="w-full min-h-[46px] rounded-xl bg-[#F3F6FA] border border-transparent focus:border-[#0D62EB] focus:bg-white pl-10 pr-10 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-3 text-[#141A12]/45 hover:text-[#141A12] p-1 cursor-pointer"
+            >
+              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
         </div>
+
+        {mode === 'login' && (
+          <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+            <label className="inline-flex items-center gap-2 text-[#0D62EB] font-medium cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                className="h-4 w-4 rounded accent-[#0D62EB] cursor-pointer"
+              />
+              <span>Remember Me</span>
+            </label>
+
+            <Link
+              href="/auth/reset-password"
+              className="font-medium text-[#0D62EB] hover:underline underline-offset-2"
+            >
+              Forgot Password?
+            </Link>
+          </div>
+        )}
 
         <button
           type="submit"
           disabled={submitting}
-          className="mt-2 w-full min-h-[44px] rounded-xl bg-white text-black hover:bg-neutral-200 disabled:bg-white/25 disabled:text-white/50 text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          className="btn-clipthat-blue w-full mt-2 text-sm sm:text-[15px]"
         >
           {submitting ? (
             <Loader2 className="w-4 h-4 animate-spin" />
           ) : (
-            <>
-              <span>{mode === 'signup' ? 'Create Account' : 'Log In'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </>
+            <span>{mode === 'login' ? 'Sign In' : 'Create Account'}</span>
           )}
         </button>
       </form>
+
+      <div className="my-4 flex items-center gap-3 text-xs text-[#141A12]/45">
+        <div className="h-px flex-1 bg-black/10" />
+        <span>or</span>
+        <div className="h-px flex-1 bg-black/10" />
+      </div>
+
+      {/* Google Auth Only (no Facebook, no phone, no Continue with Email) */}
+      <button
+        type="button"
+        onClick={handleGoogleContinue}
+        className="w-full min-h-[48px] rounded-[16px] border border-black/12 bg-white hover:bg-[#F7F9FC] px-4 py-2.5 text-sm font-medium text-[#141A12] flex items-center justify-center gap-2.5 shadow-xs transition-colors cursor-pointer"
+      >
+        <GoogleMulticolorMark />
+        <span>{mode === 'login' ? 'Sign In with Google' : 'Sign Up with Google'}</span>
+      </button>
+
+      <p className="mt-5 text-center text-xs text-[#141A12]/65">
+        {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+        <button
+          type="button"
+          onClick={() => {
+            setMode(mode === 'login' ? 'signup' : 'login');
+            setError('');
+            setNotice('');
+          }}
+          className="font-semibold text-[#0D62EB] hover:underline cursor-pointer"
+        >
+          {mode === 'login' ? 'Sign Up' : 'Sign In'}
+        </button>
+      </p>
     </div>
   );
 }

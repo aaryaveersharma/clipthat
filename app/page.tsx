@@ -9,16 +9,15 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
-  Coins,
   Link2,
   Menu,
   Plus,
+  Sparkles,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { savePendingUrl, useAuth } from '@/src/components/AuthProvider';
-import { AuthFormCard } from '@/src/components/AuthFormCard';
 import { UserAvatar } from '@/src/components/UserAvatar';
 import { WhyChooseUsWheel } from '@/src/components/WhyChooseUsWheel';
 import { BrandCollageSection } from '@/src/components/BrandCollageSection';
@@ -62,7 +61,6 @@ export default function ClipThatHomePage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [errorPopup, setErrorPopup] = useState<string | null>(null);
-  const [clipperAuthOpen, setClipperAuthOpen] = useState(false);
 
   const [activeSlide, setActiveSlide] = useState(0);
   const [slideDirection, setSlideDirection] = useState(1);
@@ -123,12 +121,8 @@ export default function ClipThatHomePage() {
     }
   };
 
-  const handleGetFreeCredits = () => {
-    if (user) {
-      router.push('/clipper-hub');
-      return;
-    }
-    setClipperAuthOpen(true);
+  const handleOpenClipperHub = () => {
+    router.push('/clipper-hub');
   };
 
   const handlePlusClick = async () => {
@@ -242,15 +236,22 @@ export default function ClipThatHomePage() {
                         <span>{user ? 'Open Dashboard' : 'Get Started / Sign In'}</span>
                         <ArrowUp className="w-4 h-4 rotate-45" />
                       </Link>
+                      <Link
+                        href="/referral"
+                        onClick={() => setMenuOpen(false)}
+                        className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors min-h-[44px] flex items-center"
+                      >
+                        Refer &amp; Earn
+                      </Link>
                       <button
                         type="button"
                         onClick={() => {
                           setMenuOpen(false);
-                          handleGetFreeCredits();
+                          handleOpenClipperHub();
                         }}
                         className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer min-h-[44px]"
                       >
-                        Clipper Hub · Get Free Credits
+                        Clipper Hub · Join Waitlist
                       </button>
                       <Link
                         href="/buy-tokens"
@@ -284,15 +285,14 @@ export default function ClipThatHomePage() {
         <main className="relative z-10 pt-11 sm:pt-14">
           {/* Hero Section (Optimism Typography Hierarchy) */}
           <section className="mx-auto max-w-[1040px] px-4 sm:px-6 flex flex-col items-center">
-            {/* Get Free Credits Pill -> Opens Auth Modal targeting /clipper-hub */}
-            <button
-              type="button"
-              onClick={handleGetFreeCredits}
+            {/* Clipper Hub Waitlist CTA */}
+            <Link
+              href="/clipper-hub"
               className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/30 bg-[#151A13]/82 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#151A13] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             >
-              <Coins className="w-3.5 h-3.5 text-white shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">Get free credits</span>
-            </button>
+              <Sparkles className="w-3.5 h-3.5 text-white shrink-0" aria-hidden="true" />
+              <span className="whitespace-nowrap">Clipper Hub · Join Waitlist</span>
+            </Link>
 
             <h1 className="font-display text-center font-medium tracking-[-0.028em] leading-[1.07] text-[clamp(2.35rem,5.4vw,4.35rem)] text-balance max-w-4xl">
               <span className="block text-[#F4F6F0]/76 drop-shadow-[0_1px_14px_rgba(20,30,14,0.2)]">
@@ -475,38 +475,6 @@ export default function ClipThatHomePage() {
       </div>
 
       <RevealFooter />
-
-      {/* Get Free Credits -> Pure-Black Auth Modal Redirecting to Clipper Hub */}
-      <AnimatePresence>
-        {clipperAuthOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Clipper Hub Sign In"
-          >
-            <div className="relative w-full max-w-[420px]">
-              <button
-                type="button"
-                onClick={() => setClipperAuthOpen(false)}
-                aria-label="Close authentication modal"
-                className="absolute right-3 top-3 z-10 h-9 w-9 rounded-full bg-white/10 text-white hover:bg-white/20 flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-              <AuthFormCard
-                nextPath="/clipper-hub"
-                headingOverride="Join Clipper Hub"
-                subheadingOverride="Authenticate to open Clipper Hub, claim your creator ID, and earn up to 50 promotional credits."
-                onSuccess={() => setClipperAuthOpen(false)}
-              />
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* URL Validation Alert Modal */}
       <AnimatePresence>

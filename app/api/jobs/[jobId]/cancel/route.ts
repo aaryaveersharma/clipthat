@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { cancelJobSafely, liveJobs } from '@/src/lib/clipforge-aws';
-import { assertSameOriginMutation, getAuthenticatedUser } from '@/src/lib/clipthat-store';
+import {
+  assertSameOriginMutation,
+  getAuthenticatedUserProfile,
+  getGenerationRecord,
+} from '@/src/lib/supabase-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,9 +19,11 @@ export async function POST(
   try {
     const { jobId } = await context.params;
     const session = liveJobs.get(jobId);
-    const user = getAuthenticatedUser(request);
+    const user = await getAuthenticatedUserProfile().catch(() => null);
+    const savedGen = await getGenerationRecord(jobId);
+    const ownerId = session?.userId || savedGen?.userId || null;
 
-    if (session?.userId && (!user || session.userId !== user.id)) {
+    if (ownerId && (!user || ownerId !== user.id)) {
       return NextResponse.json({ detail: 'Forbidden.' }, { status: 403 });
     }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AnimatePresence, motion } from 'motion/react';
@@ -8,16 +8,14 @@ import {
   AlertTriangle,
   ArrowRight,
   ArrowUp,
-  Captions,
   Check,
-  ChevronDown,
   Coins,
-  Film,
   Focus,
+  Link2,
   Loader2,
   Plus,
-  SlidersHorizontal,
   Sparkles,
+  Youtube,
 } from 'lucide-react';
 import {
   DEFAULT_SUBTITLE_SETTINGS,
@@ -33,8 +31,31 @@ import {
   savePendingUrl,
   useAuth,
 } from '@/src/components/AuthProvider';
-import { WorkspaceHeader } from '@/src/components/WorkspaceHeader';
-import type { GenerationHistoryRecord, SubtitleCustomization } from '@/src/shared/types';
+import { ConnectedNumberedSteps } from '@/src/components/ConnectedNumberedSteps';
+import { CurvedSplitDivider } from '@/src/components/CurvedSplitDivider';
+import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import type { SubtitleCustomization } from '@/src/shared/types';
+
+interface YoutubePreviewData {
+  valid: boolean;
+  videoId: string;
+  canonicalUrl: string;
+  title: string;
+  authorName: string;
+  thumbnailUrl: string;
+}
+
+function isCandidateYoutubeUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(host);
+  } catch {
+    return false;
+  }
+}
 
 function DashboardContent() {
   const router = useRouter();
@@ -46,7 +67,11 @@ function DashboardContent() {
   const [subtitleSettings, setSubtitleSettings] = useState<SubtitleCustomization>(
     DEFAULT_SUBTITLE_SETTINGS
   );
-  const [captionsPanelOpen, setCaptionsPanelOpen] = useState(false);
+
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewData, setPreviewData] = useState<YoutubePreviewData | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [thumbBroken, setThumbBroken] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -55,7 +80,10 @@ function DashboardContent() {
     available: number;
   } | null>(null);
 
-  const [recentGenerations, setRecentGenerations] = useState<GenerationHistoryRecord[]>([]);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const customizationRef = useRef<HTMLDivElement | null>(null);
+  const lastAutoScrolledVideoRef = useRef<string | null>(null);
+  const hydratedPrefsRef = useRef(false);
 
   // Restore preserved URL from query parameter or session storage
   useEffect(() => {
@@ -69,7 +97,7 @@ function DashboardContent() {
     }
   }, [searchParams]);
 
-  // Hydrate saved user preferences once authenticated; redirect anonymous visitors to /auth
+  // Redirect anonymous visitors to /auth; hydrate saved preferences once authenticated
   useEffect(() => {
     if (!loading && !user) {
       const candidate = searchParams.get('url') || readPendingUrl();
@@ -79,23 +107,83 @@ function DashboardContent() {
       router.replace(target);
       return;
     }
-    if (user) {
+
+    if (user && !hydratedPrefsRef.current) {
+      hydratedPrefsRef.current = true;
       setRequestedShorts(user.preferences?.defaultShorts || 5);
       if (user.preferences?.subtitleSettings) {
-        setSubtitleSettings(user.preferences.subtitleSettings);
+        setSubtitleSettings({
+          ...user.preferences.subtitleSettings,
+          subjectTracking: true,
+        });
       }
-      fetch('/api/generations', { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: { generations?: GenerationHistoryRecord[] } | null) => {
-          if (data?.generations) {
-            setRecentGenerations(data.generations.slice(0, 3));
-          }
-        })
-        .catch(() => {});
     }
   }, [loading, user, router, searchParams]);
 
+  // Debounced YouTube preview lookup + automatic smooth scroll to Customization heading
+  useEffect(() => {
+    const trimmed = youtubeUrl.trim();
+    if (!trimmed) {
+      setPreviewData(null);
+      setPreviewError(null);
+      setPreviewLoading(false);
+      lastAutoScrolledVideoRef.current = null;
+      return;
+    }
+
+    if (!isCandidateYoutubeUrl(trimmed)) {
+      setPreviewData(null);
+      setPreviewError(null);
+      setPreviewLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setPreviewLoading(true);
+      setPreviewError(null);
+      setThumbBroken(false);
+      try {
+        const res = await fetch(
+          `/api/youtube/preview?url=${encodeURIComponent(trimmed)}`,
+          { signal: controller.signal, cache: 'no-store' }
+        );
+        const data = (await res.json()) as YoutubePreviewData & { detail?: string };
+        if (!res.ok || !data.valid) {
+          setPreviewData(null);
+          setPreviewError(data.detail || 'Could not validate this YouTube link.');
+          return;
+        }
+        setPreviewData(data);
+        setPreviewError(null);
+
+        if (lastAutoScrolledVideoRef.current !== data.videoId) {
+          lastAutoScrolledVideoRef.current = data.videoId;
+          window.requestAnimationFrame(() => {
+            customizationRef.current?.scrollIntoView({
+              behavior: 'smooth',
+              block: 'start',
+            });
+          });
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          setPreviewData(null);
+          setPreviewError('Could not load YouTube preview right now.');
+        }
+      } finally {
+        setPreviewLoading(false);
+      }
+    }, 320);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [youtubeUrl]);
+
   const handleUrlChange = (val: string) => {
+    setErrorMsg(null);
     setYoutubeUrl(val);
     if (val.trim()) {
       savePendingUrl(val);
@@ -114,33 +202,40 @@ function DashboardContent() {
           return;
         }
       } catch {
-        // Ignore clipboard denial
+        // Clipboard permission unavailable; fall back to input focus
       }
     }
-    document.getElementById('dashboard-youtube-input')?.focus();
+    urlInputRef.current?.focus();
   };
 
-  const updateSub = (patch: Partial<SubtitleCustomization>) => {
-    setSubtitleSettings((prev) => {
-      const next = { ...prev, ...patch };
-      void updatePreferences({ subtitleSettings: next });
-      return next;
-    });
-  };
+  const updateSub = useCallback(
+    (patch: Partial<SubtitleCustomization>) => {
+      setSubtitleSettings((prev) => {
+        const next: SubtitleCustomization = {
+          ...prev,
+          ...patch,
+          subjectTracking: true,
+        };
+        void updatePreferences({ subtitleSettings: next });
+        return next;
+      });
+    },
+    [updatePreferences]
+  );
 
   const handleShortsSelect = (count: number) => {
     setRequestedShorts(count);
     void updatePreferences({ defaultShorts: count });
   };
 
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGenerate = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (isSubmitting || !user) return;
     setErrorMsg(null);
 
     const trimmed = youtubeUrl.trim();
-    if (!trimmed) {
-      setErrorMsg('Paste a valid YouTube link first.');
+    if (!trimmed || !isCandidateYoutubeUrl(trimmed)) {
+      setErrorMsg('Paste a valid YouTube video URL first.');
       return;
     }
 
@@ -161,7 +256,10 @@ function DashboardContent() {
         body: JSON.stringify({
           url: trimmed,
           requested_shorts: requestedShorts,
-          subtitle_settings: subtitleSettings,
+          subtitle_settings: {
+            ...subtitleSettings,
+            subjectTracking: true,
+          },
         }),
       });
       const data = (await res.json()) as {
@@ -181,7 +279,9 @@ function DashboardContent() {
       }
 
       if (!res.ok || !data.job_id) {
-        setErrorMsg(data.detail || 'Unable to start generation. Check your YouTube URL and try again.');
+        setErrorMsg(
+          data.detail || 'Unable to start generation. Check your YouTube URL and try again.'
+        );
         return;
       }
 
@@ -195,14 +295,21 @@ function DashboardContent() {
     }
   };
 
+  const scrollToHowItWorks = () => {
+    document.getElementById('how-it-works')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   if (loading || !user) {
     return (
-      <div className="min-h-screen bg-black text-white flex items-center justify-center text-sm text-neutral-400">
-        Loading studio workspace...
-      </div>
+      <WorkspaceShell>
+        <div className="flex-1 flex items-center justify-center py-24">
+          <Loader2 className="w-5 h-5 animate-spin text-white" />
+        </div>
+      </WorkspaceShell>
     );
   }
 
+  const firstName = (user.name || 'Creator').trim().split(/\s+/)[0];
   const requiredMilli = shortsToMillitokens(requestedShorts);
   const hasUrl = youtubeUrl.trim().length > 0;
   const activeFontMeta =
@@ -210,58 +317,59 @@ function DashboardContent() {
     VERIFIED_SUBTITLE_FONTS[0];
 
   return (
-    <div className="min-h-screen bg-black text-white flex flex-col">
-      <WorkspaceHeader tone="dark" />
+    <WorkspaceShell>
+      {/* UPPER HALF — Blue Sandy Workspace Surface (Reference 4 split architecture) */}
+      <section className="relative pt-8 sm:pt-12 pb-12 px-4 sm:px-6">
+        <div className="mx-auto max-w-[820px] flex flex-col items-center text-center">
+          {/* Welcome Heading (No duplicate token balance next to welcome heading) */}
+          <h1 className="font-display text-3xl sm:text-[46px] font-semibold tracking-[-0.028em] leading-[1.08] text-white text-balance drop-shadow-[0_2px_16px_rgba(12,24,60,0.2)]">
+            Welcome Back, {firstName}
+          </h1>
+          <p className="mt-3 max-w-xl text-sm sm:text-base text-white/92 leading-relaxed">
+            Turn your next YouTube video into frame-perfect Shorts
+          </p>
 
-      <main className="flex-1 mx-auto w-full max-w-[1100px] px-4 sm:px-6 pt-8 sm:pt-12 pb-20 space-y-12">
-        {/* Welcome & Main Composer Section */}
-        <section aria-labelledby="dashboard-heading" className="mx-auto max-w-[780px]">
-          <div className="mb-6">
-            <p className="text-xs text-neutral-500">
-              Welcome back, {user.name.split(' ')[0]} · Balance:{' '}
-              <span className="font-mono text-white tabular-nums">
-                {formatTokenCount(user.totalMillitokens)} tokens
-              </span>
-            </p>
-            <h1
-              id="dashboard-heading"
-              className="mt-2 font-display text-2xl sm:text-4xl font-medium tracking-[-0.025em] text-white text-balance"
-            >
-              Turn your next YouTube video into framed Shorts
-            </h1>
-          </div>
-
-          {/* Primary URL Composer — Upload MP4 Removed, Small + Icon & Arrow Submit Preserved */}
+          {/* YouTube URL Composer — Visually matches Landing Page Composer Exactly */}
           <form
             onSubmit={handleGenerate}
-            className="rounded-2xl border border-white/14 bg-[#09090B] focus-within:border-white/35 transition-colors shadow-[0_20px_60px_rgba(0,0,0,0.65)]"
+            className="mt-8 w-full max-w-[680px] text-left rounded-[26px] bg-[#151814]/94 border border-white/15 focus-within:border-white/35 shadow-[0_20px_56px_rgba(12,24,60,0.28)] transition-colors text-white"
           >
-            <div className="px-4 sm:px-5 pt-4 pb-3 flex items-center gap-3">
-              <button
-                type="button"
-                onClick={handlePlusPaste}
-                title="Paste link from clipboard"
-                aria-label="Paste link from clipboard"
-                className="h-9 w-9 rounded-full border border-white/12 bg-white/[0.04] hover:bg-white/[0.12] flex items-center justify-center text-neutral-300 hover:text-white transition-colors shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-
+            <div className="px-4 sm:px-5 pt-4 pb-2 flex items-center gap-2">
               <input
+                ref={urlInputRef}
                 id="dashboard-youtube-input"
                 type="url"
                 value={youtubeUrl}
                 onChange={(e) => handleUrlChange(e.target.value)}
-                placeholder="Paste a YouTube link (e.g. https://www.youtube.com/watch?v=...)"
-                aria-label="YouTube video link"
-                className="flex-1 min-w-0 bg-transparent text-base text-white placeholder:text-neutral-600 focus:outline-none py-1.5"
+                placeholder="Paste a YouTube link"
+                aria-label="Paste a YouTube link"
+                className="w-full bg-transparent text-base sm:text-[17px] text-white placeholder:text-white/45 focus:outline-none py-1.5"
               />
+            </div>
+
+            <div className="px-3.5 sm:px-4 pb-3.5 pt-2 flex items-center justify-between gap-2 sm:gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={handlePlusPaste}
+                  title="Paste link from clipboard"
+                  aria-label="Paste YouTube link"
+                  className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 flex items-center justify-center text-white/90 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-white/75 whitespace-nowrap">
+                  <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>YouTube URL</span>
+                </span>
+              </div>
 
               <button
                 type="submit"
-                disabled={isSubmitting || !hasUrl}
+                disabled={!hasUrl || isSubmitting}
                 aria-label="Generate Shorts"
-                className="h-10 w-10 rounded-full bg-white text-black hover:bg-neutral-200 disabled:bg-white/12 disabled:text-neutral-600 transition-colors flex items-center justify-center shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white text-black hover:bg-neutral-200 disabled:bg-white/15 disabled:text-white/40 transition-colors flex items-center justify-center shrink-0 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
                 {isSubmitting ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -270,515 +378,541 @@ function DashboardContent() {
                 )}
               </button>
             </div>
+          </form>
 
-            {errorMsg && (
-              <div className="mx-4 mb-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
-                <span>{errorMsg}</span>
+          {errorMsg && (
+            <div
+              role="alert"
+              className="mt-4 w-full max-w-[680px] rounded-2xl border border-red-200 bg-white/95 px-4 py-3 text-xs text-red-700 flex items-center gap-2 text-left shadow-sm"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {/* Compact Action Elements Directly Below URL Box */}
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={scrollToHowItWorks}
+              className="min-h-[40px] rounded-xl border border-white/35 bg-white/88 hover:bg-white px-4 py-2 text-xs sm:text-sm font-medium text-[#141A12] shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+            >
+              How Does ClipThat Work?
+            </button>
+            <Link
+              href="/buy-tokens"
+              className="min-h-[40px] rounded-xl border border-white/35 bg-white/88 hover:bg-white px-4 py-2 text-xs sm:text-sm font-medium text-[#141A12] shadow-sm transition-colors whitespace-nowrap inline-flex items-center"
+            >
+              Buy Tokens
+            </Link>
+            <Link
+              href="/referral"
+              className="min-h-[40px] rounded-xl border border-white/35 bg-white/88 hover:bg-white px-4 py-2 text-xs sm:text-sm font-medium text-[#141A12] shadow-sm transition-colors whitespace-nowrap inline-flex items-center"
+            >
+              Invite a Friend
+            </Link>
+            <Link
+              href="/clipper-hub"
+              className="min-h-[40px] rounded-xl border border-white/35 bg-white/88 hover:bg-white px-4 py-2 text-xs sm:text-sm font-medium text-[#141A12] shadow-sm transition-colors whitespace-nowrap inline-flex items-center"
+            >
+              Clipper Hub
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {/* CURVED SPLIT TRANSITION WITH CRISP BLACK SEPARATOR */}
+      <CurvedSplitDivider />
+
+      {/* LOWER HALF — Crisp White Customization & Workflow Canvas */}
+      <main className="flex-1 bg-white text-[#141A12] px-4 sm:px-6 pt-4 pb-20">
+        <div className="mx-auto max-w-[1040px] space-y-14">
+          {/* Customization Workflow Section (auto-scrolled to viewport top when URL enters) */}
+          <section
+            ref={customizationRef}
+            id="customization-heading"
+            className="scroll-mt-20 space-y-6"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-black/[0.08] pb-4">
+              <div>
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-[-0.025em] text-[#141A12]">
+                  Customization
+                </h2>
+                <p className="mt-1 text-sm text-[#141A12]/68">
+                  Configure your Shorts count, caption styling, and framing preferences before rendering.
+                </p>
+              </div>
+              <div className="text-left sm:text-right shrink-0">
+                <p className="text-xs text-[#141A12]/55">Estimated cost</p>
+                <p className="font-mono text-base font-semibold tabular-nums text-[#141A12]">
+                  {formatTokenCount(requiredMilli)} token{requiredMilli === 1000 ? '' : 's'}
+                </p>
+              </div>
+            </div>
+
+            {/* Live YouTube Video Preview Card when URL is entered */}
+            {(previewLoading || previewData || previewError) && (
+              <div className="rounded-[22px] border border-black/[0.09] bg-[#F7F9FC] p-4 sm:p-5">
+                {previewLoading ? (
+                  <div className="flex items-center gap-3 text-sm text-[#141A12]/70 py-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#2B74E4]" />
+                    <span>Fetching YouTube video details...</span>
+                  </div>
+                ) : previewError ? (
+                  <div className="flex items-center gap-2.5 text-sm text-red-700 py-1">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{previewError}</span>
+                  </div>
+                ) : previewData ? (
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                    <div className="w-full sm:w-44 aspect-video rounded-xl overflow-hidden border border-black/10 bg-[#141A12] shrink-0">
+                      {!thumbBroken && previewData.thumbnailUrl ? (
+                        <img
+                          src={previewData.thumbnailUrl}
+                          alt={previewData.title}
+                          referrerPolicy="no-referrer"
+                          onError={() => setThumbBroken(true)}
+                          className="w-full h-full object-cover block"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-white/75">
+                          <Youtube className="w-6 h-6" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-xs font-medium text-[#2B74E4]">Source Video Verified</p>
+                      <h3 className="font-display text-base sm:text-lg font-semibold text-[#141A12] line-clamp-2">
+                        {previewData.title}
+                      </h3>
+                      <p className="text-xs text-[#141A12]/65 truncate">
+                        {previewData.authorName} ·{' '}
+                        <span className="font-mono">{previewData.canonicalUrl}</span>
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             )}
 
-            {/* Progressive Disclosure: Generation Settings appear ONLY after URL is entered */}
-            <AnimatePresence>
-              {hasUrl && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                  className="overflow-hidden border-t border-white/[0.08]"
-                >
-                  <div className="p-4 sm:p-5 space-y-5">
-                    {/* Top Row: Select Shorts + Live Token Cost + Select Captions Button */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            {/* 4-Step Connected Numbered Customization System */}
+            <ConnectedNumberedSteps
+              steps={[
+                {
+                  number: 1,
+                  active: true,
+                  title: 'Select Shorts',
+                  description:
+                    'Choose 1 to 5 vertical Shorts to extract (defaults to 5). Charged strictly at 0.2 tokens per Short.',
+                  content: (
+                    <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 bg-white p-1"
+                        role="group"
+                        aria-label="Select Shorts"
+                      >
+                        {[1, 2, 3, 4, 5].map((count) => {
+                          const active = requestedShorts === count;
+                          return (
+                            <button
+                              key={count}
+                              type="button"
+                              onClick={() => handleShortsSelect(count)}
+                              className={`min-h-[40px] min-w-[46px] px-3.5 rounded-lg text-sm font-semibold tabular-nums transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-[#141A12] text-white shadow-sm'
+                                  : 'text-[#141A12]/70 hover:text-[#141A12] hover:bg-black/[0.04]'
+                              }`}
+                            >
+                              {count}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="text-xs sm:text-sm text-[#141A12]/75 tabular-nums">
+                        <span className="font-semibold text-[#141A12]">{requestedShorts} Short{requestedShorts === 1 ? '' : 's'}</span>{' '}
+                        ·{' '}
+                        <span className="font-mono font-semibold text-[#2B74E4]">
+                          {formatTokenCount(requiredMilli)} token{requiredMilli === 1000 ? '' : 's'}
+                        </span>
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  number: 2,
+                  active: true,
+                  title: 'Select Captions',
+                  description:
+                    'Preview real 9:16 caption placement, sizing, outline contrast, and backdrop box framing.',
+                  content: (
+                    <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+                      {/* Live 9:16 Export Preview */}
+                      <div className="lg:col-span-4 flex flex-col items-center lg:items-start">
+                        <p className="text-xs font-medium text-[#141A12]/65 mb-2.5">
+                          Live 9:16 Export Preview
+                        </p>
+                        <div className="relative aspect-[9/16] w-[190px] rounded-2xl overflow-hidden border border-black/15 bg-gradient-to-b from-[#1e2420] via-[#131714] to-[#0a0c0a] flex flex-col justify-between p-4 shadow-md">
+                          <div className="flex items-center justify-between text-[10px] font-mono text-white/65">
+                            <span>1080×1920</span>
+                            <span>Tracked</span>
+                          </div>
+
+                          <div
+                            className={`flex flex-col flex-1 ${
+                              subtitleSettings.position === 'top'
+                                ? 'justify-start pt-4'
+                                : subtitleSettings.position === 'middle'
+                                ? 'justify-center'
+                                : 'justify-end pb-4'
+                            }`}
+                          >
+                            <div className="text-center px-1">
+                              <span
+                                className="inline-block rounded-md px-2 py-1 leading-tight"
+                                style={{
+                                  fontFamily: activeFontMeta.previewCssFamily,
+                                  fontWeight: activeFontMeta.sampleWeight,
+                                  color: subtitleSettings.textColor,
+                                  fontSize:
+                                    subtitleSettings.size === 'compact'
+                                      ? '13px'
+                                      : subtitleSettings.size === 'large'
+                                      ? '17px'
+                                      : '15px',
+                                  backgroundColor: subtitleSettings.bgBox
+                                    ? 'rgba(0,0,0,0.82)'
+                                    : 'transparent',
+                                  textShadow: subtitleSettings.bgBox
+                                    ? 'none'
+                                    : `0 2px 6px ${subtitleSettings.outlineColor}, 1px 1px 0 ${subtitleSettings.outlineColor}, -1px -1px 0 ${subtitleSettings.outlineColor}`,
+                                }}
+                              >
+                                Word-perfect burned captions
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Position, Size, Outline & Backdrop */}
+                      <div className="lg:col-span-8 space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div>
+                            <p className="text-xs font-medium text-[#141A12]/75 mb-2">
+                              Caption Position
+                            </p>
+                            <div className="grid grid-cols-3 gap-1 rounded-xl border border-black/10 bg-white p-1">
+                              {(['bottom', 'middle', 'top'] as const).map((pos) => (
+                                <button
+                                  key={pos}
+                                  type="button"
+                                  onClick={() => updateSub({ position: pos })}
+                                  className={`min-h-[38px] rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
+                                    subtitleSettings.position === pos
+                                      ? 'bg-[#141A12] text-white'
+                                      : 'text-[#141A12]/65 hover:text-[#141A12]'
+                                  }`}
+                                >
+                                  {pos}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div>
+                            <p className="text-xs font-medium text-[#141A12]/75 mb-2">
+                              Text Size
+                            </p>
+                            <div className="grid grid-cols-3 gap-1 rounded-xl border border-black/10 bg-white p-1">
+                              {(['compact', 'standard', 'large'] as const).map((sz) => (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  onClick={() => updateSub({ size: sz })}
+                                  className={`min-h-[38px] rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
+                                    subtitleSettings.size === sz
+                                      ? 'bg-[#141A12] text-white'
+                                      : 'text-[#141A12]/65 hover:text-[#141A12]'
+                                  }`}
+                                >
+                                  {sz}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-black/[0.07]">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-medium text-[#141A12]/75">
+                              Outline:
+                            </span>
+                            {SUBTITLE_OUTLINE_PRESETS.map((ol) => (
+                              <button
+                                key={ol.hex}
+                                type="button"
+                                onClick={() => updateSub({ outlineColor: ol.hex })}
+                                title={`Outline ${ol.name}`}
+                                aria-label={`Outline color ${ol.name}`}
+                                className={`h-7 w-7 rounded-full border-2 cursor-pointer transition-transform ${
+                                  subtitleSettings.outlineColor === ol.hex
+                                    ? 'border-[#2B74E4] scale-110'
+                                    : 'border-black/20 hover:scale-105'
+                                }`}
+                                style={{ backgroundColor: ol.hex }}
+                              />
+                            ))}
+                          </div>
+
+                          <label className="inline-flex items-center gap-2.5 text-xs sm:text-sm font-medium text-[#141A12]/80 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={subtitleSettings.bgBox}
+                              onChange={(e) => updateSub({ bgBox: e.target.checked })}
+                              className="h-4 w-4 accent-[#141A12] rounded cursor-pointer"
+                            />
+                            <span>Caption Backdrop Box</span>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  number: 3,
+                  active: true,
+                  title: 'Select Subtitle Colour and Font',
+                  description:
+                    'Your selected hex colour and font face are passed straight into FFmpeg ASS subtitle rendering.',
+                  content: (
+                    <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 space-y-5">
                       <div>
-                        <p className="text-xs font-medium text-neutral-300">Select Shorts</p>
-                        <div
-                          className="mt-2 inline-flex items-center gap-1 rounded-xl border border-white/10 bg-black p-1"
-                          role="group"
-                          aria-label="Select Shorts"
-                        >
-                          {[1, 2, 3, 4, 5].map((count) => {
-                            const active = requestedShorts === count;
+                        <div className="flex items-center justify-between gap-2 mb-2.5">
+                          <span className="text-xs font-medium text-[#141A12]/75">
+                            Subtitle Text Colour
+                          </span>
+                          <span className="font-mono text-xs text-[#141A12]/70 tabular-nums">
+                            {subtitleSettings.textColor}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          {SUBTITLE_COLOR_PRESETS.map((preset) => {
+                            const selected =
+                              subtitleSettings.textColor.toUpperCase() === preset.hex;
                             return (
                               <button
-                                key={count}
+                                key={preset.hex}
                                 type="button"
-                                onClick={() => handleShortsSelect(count)}
-                                className={`min-h-[36px] min-w-[42px] px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                                  active
-                                    ? 'bg-white text-black'
-                                    : 'text-neutral-400 hover:text-white'
+                                onClick={() => updateSub({ textColor: preset.hex })}
+                                title={preset.name}
+                                aria-label={`Subtitle color ${preset.name}`}
+                                className={`h-9 w-9 rounded-full border-2 flex items-center justify-center transition-transform cursor-pointer ${
+                                  selected
+                                    ? 'border-[#141A12] scale-110 shadow-sm'
+                                    : 'border-black/15 hover:scale-105'
+                                }`}
+                                style={{ backgroundColor: preset.hex }}
+                              >
+                                {selected && (
+                                  <Check
+                                    className={`w-3.5 h-3.5 ${
+                                      preset.hex === '#FFFFFF' || preset.hex === '#F4E6A1'
+                                        ? 'text-black'
+                                        : 'text-white'
+                                    }`}
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+
+                          <label className="h-9 px-3 rounded-full border border-black/15 bg-white inline-flex items-center gap-2 text-xs font-medium text-[#141A12] cursor-pointer hover:border-black/35">
+                            <input
+                              type="color"
+                              value={subtitleSettings.textColor}
+                              onChange={(e) =>
+                                updateSub({ textColor: e.target.value.toUpperCase() })
+                              }
+                              aria-label="Custom subtitle hex color"
+                              className="h-5 w-5 bg-transparent border-0 cursor-pointer"
+                            />
+                            <span>Custom</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div>
+                        <p className="text-xs font-medium text-[#141A12]/75 mb-2.5">
+                          Subtitle Font Face
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {VERIFIED_SUBTITLE_FONTS.map((font) => {
+                            const selected = subtitleSettings.fontFamily === font.id;
+                            return (
+                              <button
+                                key={font.id}
+                                type="button"
+                                onClick={() => updateSub({ fontFamily: font.id })}
+                                className={`text-left rounded-xl border px-3.5 py-2.5 transition-colors cursor-pointer ${
+                                  selected
+                                    ? 'border-[#141A12] bg-white shadow-sm'
+                                    : 'border-black/10 bg-white/75 hover:border-black/28'
                                 }`}
                               >
-                                {count}
+                                <div className="flex items-center justify-between gap-2">
+                                  <span
+                                    className="text-sm font-semibold text-[#141A12]"
+                                    style={{ fontFamily: font.previewCssFamily }}
+                                  >
+                                    {font.label}
+                                  </span>
+                                  {selected && (
+                                    <Check className="w-3.5 h-3.5 text-[#2B74E4] shrink-0" />
+                                  )}
+                                </div>
+                                <p className="mt-0.5 text-[11px] text-[#141A12]/60">
+                                  {font.assName} · {font.tagline}
+                                </p>
                               </button>
                             );
                           })}
                         </div>
                       </div>
-
-                      <div className="flex flex-wrap items-center gap-3">
-                        <div className="text-left sm:text-right">
-                          <p className="text-[11px] text-neutral-500">Token requirement</p>
-                          <p className="font-mono text-sm font-semibold tabular-nums text-white">
-                            {formatTokenCount(requiredMilli)} token
-                            {requiredMilli === 1000 ? '' : 's'}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => setCaptionsPanelOpen((o) => !o)}
-                          aria-expanded={captionsPanelOpen}
-                          className={`min-h-[42px] px-4 rounded-xl border text-xs font-medium inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                            captionsPanelOpen
-                              ? 'border-white bg-white text-black'
-                              : 'border-white/15 bg-white/[0.04] text-white hover:bg-white/[0.1]'
-                          }`}
-                        >
-                          <Captions className="w-4 h-4 shrink-0" aria-hidden="true" />
-                          <span>Select Captions</span>
-                          <ChevronDown
-                            className={`w-3.5 h-3.5 transition-transform ${
-                              captionsPanelOpen ? 'rotate-180' : ''
-                            }`}
-                          />
-                        </button>
-                      </div>
                     </div>
+                  ),
+                },
+                {
+                  number: 4,
+                  active: true,
+                  title: 'Select Clip Settings',
+                  description:
+                    '9:16 subject tracking and burned captions remain permanently active across every generated Short.',
+                  content: (
+                    <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 text-sm font-medium text-[#141A12]">
+                          <Focus className="w-4 h-4 text-[#2B74E4] shrink-0" />
+                          <span>Dynamic 9:16 Subject Tracking &amp; Burned Captions Active</span>
+                        </div>
+                        <p className="text-xs text-[#141A12]/65">
+                          Outputs remain downloadable for 5 minutes after completion before temporary worker storage self-destructs.
+                        </p>
+                      </div>
 
-                    {/* Expandable Subtitle & Subject Tracking Customization Panel */}
-                    <AnimatePresence>
-                      {captionsPanelOpen && (
-                        <motion.div
-                          initial={{ opacity: 0, y: -6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -6 }}
-                          transition={{ duration: 0.16 }}
-                          className="rounded-xl border border-white/10 bg-black p-4 sm:p-5 space-y-6"
-                        >
-                          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                            {/* Left: Real-Time 9:16 Export Preview */}
-                            <div className="lg:col-span-4">
-                              <p className="text-xs font-medium text-neutral-400 mb-2.5">
-                                Live 9:16 Export Preview
-                              </p>
-                              <div className="relative aspect-[9/16] max-w-[210px] mx-auto lg:mx-0 rounded-2xl overflow-hidden border border-white/14 bg-gradient-to-b from-neutral-800 via-neutral-900 to-black flex flex-col justify-between p-4">
-                                <div className="flex items-center justify-between text-[10px] font-mono text-neutral-400">
-                                  <span>1080×1920</span>
-                                  <span>
-                                    {subtitleSettings.subjectTracking ? 'Tracked' : 'Center'}
-                                  </span>
-                                </div>
-
-                                <div
-                                  className={`flex flex-col ${
-                                    subtitleSettings.position === 'top'
-                                      ? 'justify-start pt-4'
-                                      : subtitleSettings.position === 'middle'
-                                      ? 'justify-center'
-                                      : 'justify-end pb-5'
-                                  } flex-1`}
-                                >
-                                  <div className="text-center px-1">
-                                    <span
-                                      className="inline-block rounded-md px-2 py-1 leading-tight"
-                                      style={{
-                                        fontFamily: activeFontMeta.previewCssFamily,
-                                        fontWeight: activeFontMeta.sampleWeight,
-                                        color: subtitleSettings.textColor,
-                                        fontSize:
-                                          subtitleSettings.size === 'compact'
-                                            ? '13px'
-                                            : subtitleSettings.size === 'large'
-                                            ? '17px'
-                                            : '15px',
-                                        backgroundColor: subtitleSettings.bgBox
-                                          ? 'rgba(0,0,0,0.82)'
-                                          : 'transparent',
-                                        textShadow: subtitleSettings.bgBox
-                                          ? 'none'
-                                          : `0 2px 6px ${subtitleSettings.outlineColor}, 1px 1px 0 ${subtitleSettings.outlineColor}, -1px -1px 0 ${subtitleSettings.outlineColor}`,
-                                      }}
-                                    >
-                                      Every caption matches this color &amp; font
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Right: Working Worker Controls */}
-                            <div className="lg:col-span-8 space-y-5">
-                              {/* 1. Subtitle Text Color */}
-                              <div>
-                                <div className="flex items-center justify-between gap-2 mb-2">
-                                  <label className="text-xs font-medium text-neutral-200">
-                                    Select Your Subtitle Color
-                                  </label>
-                                  <span className="font-mono text-xs text-neutral-400 tabular-nums">
-                                    {subtitleSettings.textColor}
-                                  </span>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  {SUBTITLE_COLOR_PRESETS.map((preset) => {
-                                    const selected =
-                                      subtitleSettings.textColor.toUpperCase() === preset.hex;
-                                    return (
-                                      <button
-                                        key={preset.hex}
-                                        type="button"
-                                        onClick={() => updateSub({ textColor: preset.hex })}
-                                        title={preset.name}
-                                        aria-label={`Subtitle color ${preset.name}`}
-                                        className={`h-9 w-9 rounded-full border-2 flex items-center justify-center transition-transform cursor-pointer ${
-                                          selected
-                                            ? 'border-white scale-110'
-                                            : 'border-white/20 hover:scale-105'
-                                        }`}
-                                        style={{ backgroundColor: preset.hex }}
-                                      >
-                                        {selected && (
-                                          <Check
-                                            className={`w-3.5 h-3.5 ${
-                                              preset.hex === '#FFFFFF' || preset.hex === '#F4E6A1'
-                                                ? 'text-black'
-                                                : 'text-white'
-                                            }`}
-                                          />
-                                        )}
-                                      </button>
-                                    );
-                                  })}
-                                  <label className="h-9 px-2.5 rounded-full border border-white/15 bg-white/[0.04] inline-flex items-center gap-2 text-xs text-neutral-300 cursor-pointer hover:border-white/30">
-                                    <input
-                                      type="color"
-                                      value={subtitleSettings.textColor}
-                                      onChange={(e) =>
-                                        updateSub({ textColor: e.target.value.toUpperCase() })
-                                      }
-                                      className="h-5 w-5 bg-transparent border-0 cursor-pointer"
-                                    />
-                                    <span>Custom</span>
-                                  </label>
-                                </div>
-                              </div>
-
-                              {/* 2. Verified Subtitle Font Choices with Previews */}
-                              <div>
-                                <label className="block text-xs font-medium text-neutral-200 mb-2">
-                                  Select Your Preferred Font
-                                </label>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                  {VERIFIED_SUBTITLE_FONTS.map((font) => {
-                                    const selected = subtitleSettings.fontFamily === font.id;
-                                    return (
-                                      <button
-                                        key={font.id}
-                                        type="button"
-                                        onClick={() => updateSub({ fontFamily: font.id })}
-                                        className={`text-left rounded-xl border px-3.5 py-2.5 transition-colors cursor-pointer ${
-                                          selected
-                                            ? 'border-white bg-white/[0.09]'
-                                            : 'border-white/10 bg-white/[0.02] hover:border-white/25'
-                                        }`}
-                                      >
-                                        <div className="flex items-center justify-between gap-2">
-                                          <span
-                                            className="text-sm font-semibold text-white"
-                                            style={{ fontFamily: font.previewCssFamily }}
-                                          >
-                                            {font.label}
-                                          </span>
-                                          {selected && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
-                                        </div>
-                                        <p className="mt-0.5 text-[11px] text-neutral-400">
-                                          {font.assName} · {font.tagline}
-                                        </p>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-
-                              {/* 3. Position, Size, Outline & Subject Tracking */}
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                <div>
-                                  <p className="text-xs font-medium text-neutral-200 mb-2">
-                                    Caption Position
-                                  </p>
-                                  <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#09090B] p-1">
-                                    {(['bottom', 'middle', 'top'] as const).map((pos) => (
-                                      <button
-                                        key={pos}
-                                        type="button"
-                                        onClick={() => updateSub({ position: pos })}
-                                        className={`min-h-[34px] rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
-                                          subtitleSettings.position === pos
-                                            ? 'bg-white text-black'
-                                            : 'text-neutral-400 hover:text-white'
-                                        }`}
-                                      >
-                                        {pos}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-
-                                <div>
-                                  <p className="text-xs font-medium text-neutral-200 mb-2">
-                                    Text Size
-                                  </p>
-                                  <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#09090B] p-1">
-                                    {(['compact', 'standard', 'large'] as const).map((sz) => (
-                                      <button
-                                        key={sz}
-                                        type="button"
-                                        onClick={() => updateSub({ size: sz })}
-                                        className={`min-h-[34px] rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
-                                          subtitleSettings.size === sz
-                                            ? 'bg-white text-black'
-                                            : 'text-neutral-400 hover:text-white'
-                                        }`}
-                                      >
-                                        {sz}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-white/[0.08]">
-                                <div className="flex items-center gap-2">
-                                  <span className="text-xs text-neutral-400">Outline:</span>
-                                  {SUBTITLE_OUTLINE_PRESETS.map((ol) => (
-                                    <button
-                                      key={ol.hex}
-                                      type="button"
-                                      onClick={() => updateSub({ outlineColor: ol.hex })}
-                                      title={`Outline ${ol.name}`}
-                                      className={`h-6 w-6 rounded-full border cursor-pointer ${
-                                        subtitleSettings.outlineColor === ol.hex
-                                          ? 'border-white ring-1 ring-white'
-                                          : 'border-white/25'
-                                      }`}
-                                      style={{ backgroundColor: ol.hex }}
-                                    />
-                                  ))}
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-4">
-                                  <label className="inline-flex items-center gap-2 text-xs text-neutral-300 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={subtitleSettings.bgBox}
-                                      onChange={(e) => updateSub({ bgBox: e.target.checked })}
-                                      className="h-4 w-4 accent-white rounded cursor-pointer"
-                                    />
-                                    <span>Caption Backdrop Box</span>
-                                  </label>
-
-                                  <label className="inline-flex items-center gap-2 text-xs text-neutral-200 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={subtitleSettings.subjectTracking}
-                                      onChange={(e) =>
-                                        updateSub({ subjectTracking: e.target.checked })
-                                      }
-                                      className="h-4 w-4 accent-white rounded cursor-pointer"
-                                    />
-                                    <span>Subject Tracking (9:16)</span>
-                                  </label>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-neutral-400">
-                      <span>
-                        0.2 tokens per Short · Outputs are kept downloadable for 5 minutes after completion
-                      </span>
                       <button
-                        type="submit"
-                        disabled={isSubmitting}
-                        className="min-h-[40px] rounded-xl bg-white text-black px-5 py-2 text-xs font-semibold hover:bg-neutral-200 transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                        type="button"
+                        onClick={() => void handleGenerate()}
+                        disabled={isSubmitting || !hasUrl}
+                        className="btn-clipthat-black text-sm shrink-0"
                       >
                         {isSubmitting ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Starting...</span>
+                          </>
                         ) : (
                           <>
-                            <span>Start Generation</span>
-                            <ArrowRight className="w-3.5 h-3.5" />
+                            <Sparkles className="w-4 h-4" />
+                            <span>Generate Shorts</span>
                           </>
                         )}
                       </button>
                     </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </form>
-        </section>
+                  ),
+                },
+              ]}
+            />
+          </section>
 
-        {/* Creator Workspace Overview & Useful Sections */}
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          <div className="rounded-2xl border border-white/10 bg-[#09090B] p-6">
-            <Focus className="w-5 h-5 text-white mb-4" aria-hidden="true" />
-            <h2 className="font-display text-lg font-medium text-white">
-              Dynamic Subject Tracking
-            </h2>
-            <p className="mt-2 text-sm text-neutral-400 leading-relaxed">
-              Automatically follows the primary speaker across horizontal pans, interviews, and left-to-right movement inside a smooth 1080×1920 vertical frame.
-            </p>
-          </div>
+          {/* How ClipThat Works & Tips (Connected Numbered Design System) */}
+          <section
+            id="how-it-works"
+            className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-8 pt-4 border-t border-black/[0.08]"
+          >
+            <div className="lg:col-span-6 rounded-[24px] border border-black/[0.08] bg-[#F9FBFE] p-6 sm:p-7 space-y-5">
+              <div>
+                <h2 className="font-display text-xl font-semibold text-[#141A12]">
+                  How ClipThat Works
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-[#141A12]/65">
+                  From source link to ready-to-post 1080×1920 vertical Shorts.
+                </p>
+              </div>
 
-          <div className="rounded-2xl border border-white/10 bg-[#09090B] p-6">
-            <SlidersHorizontal className="w-5 h-5 text-white mb-4" aria-hidden="true" />
-            <h2 className="font-display text-lg font-medium text-white">
-              Custom Burned Captions
-            </h2>
-            <p className="mt-2 text-sm text-neutral-400 leading-relaxed">
-              Choose exact hex subtitle colors, verified typography, screen position, and optional backdrop framing baked straight into every exported MP4.
-            </p>
-          </div>
+              <ConnectedNumberedSteps
+                steps={[
+                  {
+                    number: 1,
+                    title: 'Paste a public YouTube link',
+                    description:
+                      'Supports podcasts, interviews, commentary, and long-form videos up to 30 minutes.',
+                    active: true,
+                  },
+                  {
+                    number: 2,
+                    title: 'Customize count, font, and colour',
+                    description:
+                      'Your preferences save to your Supabase profile and render straight into the exported MP4 captions.',
+                  },
+                  {
+                    number: 3,
+                    title: 'Download MP4s or ZIP within 5 minutes',
+                    description:
+                      'Once processing completes, your 5-minute download countdown starts before the worker shuts down cleanly.',
+                  },
+                ]}
+              />
+            </div>
 
-          <div className="rounded-2xl border border-white/10 bg-[#09090B] p-6">
-            <Coins className="w-5 h-5 text-white mb-4" aria-hidden="true" />
-            <h2 className="font-display text-lg font-medium text-white">
-              Fractional Pay-As-You-Go
-            </h2>
-            <p className="mt-2 text-sm text-neutral-400 leading-relaxed">
-              No monthly plans or lock-in. Pay strictly 0.2 tokens per Short generated (₹249 = 10 tokens = 50 Shorts), with automatic refunds on cancellations or failures.
-            </p>
-          </div>
-        </section>
-
-        {/* Quick-Start Guide + Tips for Better Shorts */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7 rounded-2xl border border-white/10 bg-[#09090B] p-6 sm:p-7">
-            <h2 className="font-display text-xl font-medium text-white">How ClipThat Works</h2>
-            <ol className="mt-5 space-y-4">
-              <li className="flex gap-4">
-                <span className="font-mono text-xs text-neutral-500 pt-0.5 tabular-nums">01</span>
+            <div className="lg:col-span-6 rounded-[24px] border border-black/[0.08] bg-[#F9FBFE] p-6 sm:p-7 flex flex-col justify-between space-y-6">
+              <div className="space-y-5">
                 <div>
-                  <h3 className="text-sm font-medium text-white">Paste a public YouTube link</h3>
-                  <p className="mt-1 text-sm text-neutral-400">
-                    Supports standard videos, podcasts, interviews, and Shorts sources up to 30 minutes long.
+                  <h2 className="font-display text-xl font-semibold text-[#141A12]">
+                    Tips for Higher-Retention Shorts
+                  </h2>
+                  <p className="mt-1 text-xs sm:text-sm text-[#141A12]/65">
+                    Maximize visual clarity across mobile feeds.
                   </p>
                 </div>
-              </li>
-              <li className="flex gap-4">
-                <span className="font-mono text-xs text-neutral-500 pt-0.5 tabular-nums">02</span>
-                <div>
-                  <h3 className="text-sm font-medium text-white">Choose 1–5 Shorts &amp; subtitle styles</h3>
-                  <p className="mt-1 text-sm text-neutral-400">
-                    Customize fonts, colors, placement, and enable 9:16 subject tracking in one click.
-                  </p>
-                </div>
-              </li>
-              <li className="flex gap-4">
-                <span className="font-mono text-xs text-neutral-500 pt-0.5 tabular-nums">03</span>
-                <div>
-                  <h3 className="text-sm font-medium text-white">Preview &amp; download within 5 minutes</h3>
-                  <p className="mt-1 text-sm text-neutral-400">
-                    Watch clips directly on the completion screen and grab individual MP4s or the full ZIP bundle before the 5-minute temporary storage window expires.
-                  </p>
-                </div>
-              </li>
-            </ol>
-          </div>
 
-          <div className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#09090B] p-6 sm:p-7 flex flex-col justify-between">
-            <div>
-              <h2 className="font-display text-xl font-medium text-white">
-                Tips for Higher-Retention Shorts
-              </h2>
-              <ul className="mt-4 space-y-3 text-sm text-neutral-400 leading-relaxed">
-                <li className="flex items-start gap-2.5">
-                  <Sparkles className="w-4 h-4 text-neutral-300 shrink-0 mt-0.5" />
-                  <span>Videos with clear spoken hooks or Q&amp;A segments produce the tightest 30–59s clips.</span>
-                </li>
-                <li className="flex items-start gap-2.5">
-                  <Sparkles className="w-4 h-4 text-neutral-300 shrink-0 mt-0.5" />
-                  <span>Keep subject tracking enabled for podcasts, debates, and walking vlogs so speakers stay centered.</span>
-                </li>
-                <li className="flex items-start gap-2.5">
-                  <Sparkles className="w-4 h-4 text-neutral-300 shrink-0 mt-0.5" />
-                  <span>Pair high-contrast yellow or white captions with a deep outline for mobile readability.</span>
-                </li>
-              </ul>
-            </div>
+                <ConnectedNumberedSteps
+                  steps={[
+                    {
+                      number: 1,
+                      title: 'Choose speech-driven videos',
+                      description:
+                        'Strong spoken hooks, debates, and Q&A segments yield tighter 30–59 second vertical stories.',
+                    },
+                    {
+                      number: 2,
+                      title: 'Pair bold subtitle contrast',
+                      description:
+                        'Combine Pure White or Clip Yellow text with a Deep Black outline or backdrop box.',
+                    },
+                    {
+                      number: 3,
+                      title: 'Verify framing on mobile preview',
+                      description:
+                        'Use the live 9:16 preview above to confirm placement stays clear of platform UI buttons.',
+                    },
+                  ]}
+                />
+              </div>
 
-            <div className="mt-6 pt-5 border-t border-white/[0.08] flex items-center justify-between gap-3">
-              <Link
-                href="/clipper-hub"
-                className="text-xs font-medium text-neutral-300 hover:text-white transition-colors"
-              >
-                Earn free promo credits →
-              </Link>
-              <Link
-                href="/buy-tokens"
-                className="rounded-lg bg-white/10 hover:bg-white/20 px-3.5 py-2 text-xs font-medium text-white transition-colors whitespace-nowrap"
-              >
-                Buy Tokens
-              </Link>
-            </div>
-          </div>
-        </section>
-
-        {/* Recent Activity Overview */}
-        <section className="rounded-2xl border border-white/10 bg-[#09090B] p-6 sm:p-7">
-          <div className="flex items-center justify-between gap-4 mb-5">
-            <div>
-              <h2 className="font-display text-lg font-medium text-white">Recent Generations</h2>
-              <p className="text-xs text-neutral-400">
-                Your generation history persists across sessions for all accounts.
-              </p>
-            </div>
-            <Link
-              href="/generations"
-              className="text-xs font-medium text-neutral-300 hover:text-white transition-colors whitespace-nowrap"
-            >
-              View all →
-            </Link>
-          </div>
-
-          {recentGenerations.length === 0 ? (
-            <div className="rounded-xl border border-white/[0.07] bg-black px-5 py-8 text-center">
-              <Film className="w-6 h-6 text-neutral-600 mx-auto mb-2.5" aria-hidden="true" />
-              <p className="text-sm text-neutral-300">No Shorts generated yet</p>
-              <p className="mt-1 text-xs text-neutral-500">
-                Paste a YouTube URL above to create your first batch of captioned vertical clips.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-white/[0.07] rounded-xl border border-white/[0.08] bg-black">
-              {recentGenerations.map((gen) => (
-                <Link
-                  key={gen.jobId}
-                  href={`/generate/${gen.jobId}`}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 hover:bg-white/[0.03] transition-colors"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-white truncate">{gen.youtubeUrl}</p>
-                    <p className="mt-0.5 text-xs text-neutral-500 font-mono tabular-nums">
-                      {gen.requestedShorts} Short{gen.requestedShorts === 1 ? '' : 's'} ·{' '}
-                      {gen.subtitleSettings.fontFamily} ·{' '}
-                      {new Date(gen.createdAt).toLocaleString()}
-                    </p>
-                  </div>
-                  <span className="text-xs font-medium text-neutral-300 capitalize whitespace-nowrap">
-                    {gen.status}
-                  </span>
+              <div className="pt-4 border-t border-black/[0.08] flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-[#141A12]/65 inline-flex items-center gap-1.5 tabular-nums">
+                  <Coins className="w-3.5 h-3.5 text-[#2B74E4]" />
+                  <span>₹249 = 10 tokens · 50 Shorts</span>
+                </span>
+                <Link href="/buy-tokens" className="btn-clipthat-secondary text-xs">
+                  Buy Tokens
                 </Link>
-              ))}
+              </div>
             </div>
-          )}
-        </section>
+          </section>
+        </div>
       </main>
 
       {/* Insufficient Tokens Modal */}
@@ -788,7 +922,7 @@ function DashboardContent() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4"
             role="dialog"
             aria-modal="true"
             aria-label="Not Enough Tokens"
@@ -797,23 +931,23 @@ function DashboardContent() {
               initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.96, opacity: 0 }}
-              className="w-full max-w-md rounded-2xl border border-white/15 bg-[#09090B] p-6 text-white shadow-2xl"
+              className="w-full max-w-md rounded-[24px] border border-black/10 bg-white p-6 text-[#141A12] shadow-2xl"
             >
-              <h2 className="font-display text-xl font-medium text-white">Not Enough Tokens</h2>
-              <p className="mt-2 text-sm text-neutral-300 leading-relaxed">
+              <h2 className="font-display text-xl font-semibold">Not Enough Tokens</h2>
+              <p className="mt-2 text-sm text-[#141A12]/72 leading-relaxed">
                 Buy some tokens to continue creating Shorts.
               </p>
 
-              <div className="mt-4 rounded-xl border border-white/10 bg-black p-3.5 flex items-center justify-between text-xs">
+              <div className="mt-4 rounded-xl border border-black/[0.08] bg-[#F7F9FC] p-3.5 flex items-center justify-between text-xs">
                 <div>
-                  <p className="text-neutral-500">Required</p>
-                  <p className="font-mono text-sm font-semibold text-white tabular-nums">
+                  <p className="text-[#141A12]/55">Required</p>
+                  <p className="font-mono text-sm font-semibold text-[#141A12] tabular-nums">
                     {insufficientModal.required} tokens
                   </p>
                 </div>
                 <div className="text-right">
-                  <p className="text-neutral-500">Available</p>
-                  <p className="font-mono text-sm font-semibold text-neutral-300 tabular-nums">
+                  <p className="text-[#141A12]/55">Available</p>
+                  <p className="font-mono text-sm font-semibold text-[#141A12] tabular-nums">
                     {insufficientModal.available} tokens
                   </p>
                 </div>
@@ -823,14 +957,11 @@ function DashboardContent() {
                 <button
                   type="button"
                   onClick={() => setInsufficientModal(null)}
-                  className="min-h-[42px] rounded-xl border border-white/14 px-4 py-2 text-xs font-medium text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                  className="btn-clipthat-secondary text-xs"
                 >
                   Cancel
                 </button>
-                <Link
-                  href="/buy-tokens"
-                  className="min-h-[42px] rounded-xl bg-white text-black px-5 py-2 text-xs font-semibold hover:bg-neutral-200 transition-colors inline-flex items-center gap-2"
-                >
+                <Link href="/buy-tokens" className="btn-clipthat-black text-xs">
                   <span>Buy Tokens</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Link>
@@ -839,7 +970,7 @@ function DashboardContent() {
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+    </WorkspaceShell>
   );
 }
 
@@ -847,9 +978,11 @@ export default function DashboardPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-black text-white flex items-center justify-center text-sm text-neutral-400">
-          Loading dashboard...
-        </div>
+        <WorkspaceShell>
+          <div className="flex-1 flex items-center justify-center py-24">
+            <Loader2 className="w-5 h-5 animate-spin text-white" />
+          </div>
+        </WorkspaceShell>
       }
     >
       <DashboardContent />

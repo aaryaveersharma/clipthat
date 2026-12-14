@@ -80,48 +80,59 @@ export interface LiveJobStatus {
   subtitle_settings?: SubtitleCustomization;
 }
 
+export type UserRole = 'user' | 'admin';
+
 export interface PublicUserProfile {
   id: string;
   name: string;
   email: string;
   provider: 'email' | 'google';
+  role: UserRole;
   avatarUrl: string | null;
+  referralCode: string;
+  referredByUserId: string | null;
   purchasedTokens: number;
   promoCredits: number;
   totalTokens: number;
   purchasedMillitokens: number;
   promoMillitokens: number;
   totalMillitokens: number;
+  totalPurchasedMillitokens: number;
+  totalUsedMillitokens: number;
   preferences: {
     defaultShorts: number;
     subtitleSettings: SubtitleCustomization;
   };
   clipperHub: {
-    registered: boolean;
+    waitlisted: boolean;
     pageName: string | null;
     platform: string | null;
     handleOrUrl: string | null;
-    hubToken: string | null;
-    status: 'active' | 'revoked' | null;
-    totalPromoAwarded: number;
-    maxPromoAllowance: number;
-    submissionsCount: number;
+    status: 'waitlisted' | 'invited' | 'archived' | null;
+    registeredAt: string | null;
   };
   createdAt: string;
 }
+
+export type LedgerKind =
+  | 'generation_deduct'
+  | 'generation_refund'
+  | 'promo_grant'
+  | 'purchase_credit'
+  | 'admin_adjustment'
+  | 'voucher_redemption'
+  | 'referral_reward'
+  | 'test_credit';
 
 export interface TokenLedgerEntry {
   id: string;
   userId: string;
   jobId: string | null;
-  kind:
-    | 'generation_deduct'
-    | 'generation_refund'
-    | 'promo_grant'
-    | 'purchase_credit';
+  kind: LedgerKind;
   deltaMillitokens: number;
   balanceAfterMillitokens: number;
   note: string;
+  actorAdminId?: string | null;
   createdAt: string;
 }
 
@@ -146,28 +157,89 @@ export interface GenerationHistoryRecord {
   retentionSeconds: number;
 }
 
-export interface ClipperSubmissionRecord {
+export interface ClipperWaitlistEntry {
   id: string;
-  postUrl: string;
-  platform: string;
-  note: string;
-  hasPromoEndingDeclared: boolean;
-  status: 'pending_manual_verification' | 'verified' | 'rejected';
-  creditsAwarded: number;
-  submittedAt: string;
-}
-
-export interface ClipperHubRecord {
-  userId: string;
+  userId: string | null;
+  email: string;
+  name: string;
   pageName: string;
   platform: string;
   handleOrUrl: string;
-  hubToken: string;
-  status: 'active' | 'revoked';
-  initialPromoGranted: boolean;
-  totalPromoAwarded: number;
-  submissions: ClipperSubmissionRecord[];
-  registeredAt: string;
+  status: 'waitlisted' | 'invited' | 'archived';
+  createdAt: string;
+}
+
+export interface ReferralActivityItem {
+  id: string;
+  referredDisplayName: string;
+  signupStatus: 'pending_verification' | 'verified' | 'rejected';
+  firstTopupStatus: 'not_completed' | 'completed';
+  tokensEarnedMillitokens: number;
+  policyStatus: string;
+  createdAt: string;
+}
+
+export interface VoucherRecord {
+  id: string;
+  code: string;
+  millitokens: number;
+  maxRedemptions: number;
+  redemptionCount: number;
+  expiresAt: string | null;
+  isActive: boolean;
+  note: string;
+  createdAt: string;
+}
+
+export interface VoucherRedemptionView {
+  id: string;
+  voucherId: string;
+  voucherCode: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  millitokens: number;
+  redeemedAt: string;
+}
+
+export interface AdminOverviewStats {
+  totalUsers: number;
+  activeUsersLast30Days: number;
+  totalHeldMillitokens: number;
+  totalPurchasedMillitokens: number;
+  totalReferralMillitokens: number;
+  totalAdminAdjustedMillitokens: number;
+  totalVouchersCreated: number;
+  totalVoucherRedemptions: number;
+  totalWaitlistedPeople: number;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  name: string;
+  email: string;
+  provider: 'email' | 'google';
+  role: UserRole;
+  referralCode: string;
+  referredByUserId: string | null;
+  referredCount: number;
+  currentMillitokens: number;
+  totalPurchasedMillitokens: number;
+  totalUsedMillitokens: number;
+  lastActiveAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminAuditLogEntry {
+  id: string;
+  adminUserId: string;
+  adminEmail: string;
+  targetUserId: string | null;
+  targetEmail: string | null;
+  actionType: string;
+  amountMillitokens: number | null;
+  reason: string;
+  createdAt: string;
 }
 
 export interface AdminHealthResponse {

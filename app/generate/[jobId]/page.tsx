@@ -30,7 +30,7 @@ import {
   shortsToMillitokens,
 } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
-import { WorkspaceHeader } from '@/src/components/WorkspaceHeader';
+import { WorkspaceShell } from '@/src/components/WorkspaceShell';
 import type { LiveJobStatus } from '@/src/shared/types';
 
 function renderStageIcon(id: string) {
@@ -104,7 +104,6 @@ export default function GenerateJobPage() {
     }
   }, [jobId, refreshUser]);
 
-  // Fast status polling while running, lighter refresh once ready until retention expires
   useEffect(() => {
     if (!user || !jobId) return;
     void pollStatus();
@@ -125,7 +124,6 @@ export default function GenerateJobPage() {
     return () => window.clearInterval(id);
   }, [user, jobId, job?.stage, job?.wiped, job?.expired, pollStatus]);
 
-  // 1-second local countdown tick once ready
   useEffect(() => {
     if (job?.stage !== 'ready' || job.wiped || job.expired) return;
     const id = window.setInterval(() => {
@@ -152,7 +150,6 @@ export default function GenerateJobPage() {
     job?.stage === 'wiped' ||
     (job?.stage === 'ready' && remainingSec <= 0);
 
-  // Trigger a final status sync the moment local countdown reaches 0 so server wipes immediately
   const triggeredExpiryPollRef = useRef(false);
   useEffect(() => {
     if (
@@ -185,9 +182,11 @@ export default function GenerateJobPage() {
 
   if (loading || !user) {
     return (
-      <div className="min-h-screen bg-black text-white flex items-center justify-center">
-        <Loader2 className="w-5 h-5 animate-spin text-neutral-400" />
-      </div>
+      <WorkspaceShell>
+        <div className="flex-1 flex items-center justify-center py-24">
+          <Loader2 className="w-5 h-5 animate-spin text-white" />
+        </div>
+      </WorkspaceShell>
     );
   }
 
@@ -203,21 +202,19 @@ export default function GenerateJobPage() {
   const generatedCount = job?.generated_shorts ?? job?.clips?.length ?? 0;
 
   return (
-    <div className="min-h-screen bg-black text-white">
-      <WorkspaceHeader tone="dark" />
-
-      <main className="mx-auto max-w-[1040px] px-4 sm:px-6 py-8 sm:py-12 space-y-8">
+    <WorkspaceShell>
+      <main className="mx-auto w-full max-w-[1040px] px-4 sm:px-6 py-8 sm:py-12 space-y-8">
         {/* Top bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] pb-6">
-          <div className="space-y-1">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-white">
+          <div className="space-y-1.5">
             <Link
               href="/dashboard"
-              className="inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-white transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Dashboard
+              <span>Back to Dashboard</span>
             </Link>
-            <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+            <h1 className="font-display text-2xl sm:text-4xl font-semibold tracking-tight text-white">
               {isReadyActive
                 ? 'Your Shorts Are Ready'
                 : isExpired
@@ -228,7 +225,7 @@ export default function GenerateJobPage() {
                       ? 'Generation Cancelled'
                       : 'Generating Your Shorts'}
             </h1>
-            <p className="text-sm text-neutral-400">
+            <p className="text-sm text-white/88">
               {job?.message || 'Preparing ephemeral Fargate worker and pipeline stages...'}
             </p>
           </div>
@@ -238,26 +235,25 @@ export default function GenerateJobPage() {
               type="button"
               onClick={handleCancel}
               disabled={cancelling}
-              className="h-11 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-rose-950/50 hover:border-rose-500/40 text-neutral-200 px-5 inline-flex items-center justify-center gap-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+              className="btn-clipthat-secondary text-xs shrink-0"
             >
               {cancelling ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <XCircle className="w-3.5 h-3.5" />
+                <XCircle className="w-3.5 h-3.5 text-red-600" />
               )}
-              Cancel Generation & Refund
+              <span>Cancel Generation &amp; Refund</span>
             </button>
           )}
         </div>
 
         {fetchError && (
-          <div className="rounded-2xl border border-rose-500/35 bg-rose-950/30 px-4 py-3 text-sm text-rose-200 flex items-center gap-2.5">
+          <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center gap-2.5">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{fetchError}</span>
           </div>
         )}
 
-        {/* Active 5-minute countdown + Downloads view */}
         <AnimatePresence mode="wait">
           {isReadyActive && job ? (
             <motion.section
@@ -265,24 +261,24 @@ export default function GenerateJobPage() {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0 }}
-              className="space-y-8"
+              className="space-y-7"
             >
               {/* 5-minute countdown & ZIP download bar */}
-              <div className="rounded-2xl border border-amber-400/30 bg-[#121008] p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
+              <div className="rounded-[24px] border border-amber-200 bg-white p-5 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-[0_16px_46px_rgba(16,32,68,0.1)]">
                 <div className="space-y-1.5">
-                  <div className="inline-flex items-center gap-2 text-xs font-medium text-amber-300">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-amber-700">
                     <Clock className="w-4 h-4" />
                     <span>5-Minute Temporary Download Window</span>
                   </div>
                   <div className="flex items-baseline gap-3">
-                    <span className="font-mono text-3xl sm:text-4xl font-bold tabular-nums text-white">
+                    <span className="font-mono text-3xl sm:text-4xl font-bold tabular-nums text-[#141A12]">
                       {countdownMin}:{countdownSec}
                     </span>
-                    <span className="text-xs text-neutral-400">
+                    <span className="text-xs text-[#141A12]/65">
                       remaining before temporary files delete automatically
                     </span>
                   </div>
-                  <p className="text-xs text-neutral-400 max-w-xl">
+                  <p className="text-xs text-[#141A12]/68 max-w-xl">
                     Download your Shorts now. After 5 minutes, temporary worker storage is wiped and the container shuts down cleanly.
                   </p>
                 </div>
@@ -291,15 +287,12 @@ export default function GenerateJobPage() {
                   <a
                     href={`/api/jobs/${encodeURIComponent(jobId)}/download/zip`}
                     download={`clipthat_shorts_${jobId.slice(0, 8)}.zip`}
-                    className="h-12 rounded-xl bg-white text-black px-5 inline-flex items-center justify-center gap-2 text-sm font-semibold hover:bg-neutral-200 transition-colors"
+                    className="btn-clipthat-black text-sm"
                   >
                     <FileArchive className="w-4 h-4" />
-                    Download All Shorts (.zip)
+                    <span>Download All Shorts (.zip)</span>
                   </a>
-                  <Link
-                    href="/dashboard"
-                    className="h-12 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.1] text-white px-4 inline-flex items-center justify-center gap-2 text-sm font-medium transition-colors"
-                  >
+                  <Link href="/dashboard" className="btn-clipthat-secondary text-sm">
                     Create More
                   </Link>
                 </div>
@@ -310,7 +303,7 @@ export default function GenerateJobPage() {
                 {(job.clips || []).map((clip) => (
                   <div
                     key={clip.index}
-                    className="rounded-2xl border border-white/[0.08] bg-[#0B0B0C] overflow-hidden flex flex-col"
+                    className="rounded-[22px] border border-black/[0.08] bg-white overflow-hidden flex flex-col shadow-[0_12px_34px_rgba(16,32,68,0.08)]"
                   >
                     <div className="aspect-[9/16] bg-black relative">
                       <video
@@ -324,27 +317,27 @@ export default function GenerateJobPage() {
 
                     <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                       <div className="space-y-1">
-                        <div className="flex items-center justify-between text-xs text-neutral-400">
-                          <span className="font-mono tabular-nums text-neutral-300">
+                        <div className="flex items-center justify-between text-xs text-[#141A12]/60">
+                          <span className="font-mono tabular-nums font-medium text-[#141A12]">
                             Short #{clip.index}
                           </span>
                           <span className="tabular-nums">{clip.duration_sec}s</span>
                         </div>
-                        <h3 className="text-sm font-semibold text-white line-clamp-2">
+                        <h3 className="text-sm font-semibold text-[#141A12] line-clamp-2">
                           {clip.title}
                         </h3>
                         {clip.hook && (
-                          <p className="text-xs text-neutral-400 line-clamp-2">{clip.hook}</p>
+                          <p className="text-xs text-[#141A12]/68 line-clamp-2">{clip.hook}</p>
                         )}
                       </div>
 
                       <a
                         href={`/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`}
                         download={clip.filename || `short_${clip.index}.mp4`}
-                        className="h-11 w-full rounded-xl border border-white/15 bg-white/[0.05] hover:bg-white text-white hover:text-black inline-flex items-center justify-center gap-2 text-xs font-semibold transition-colors"
+                        className="btn-clipthat-black w-full text-xs"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        Download MP4
+                        <span>Download MP4</span>
                       </a>
                     </div>
                   </div>
@@ -352,42 +345,39 @@ export default function GenerateJobPage() {
               </div>
 
               {/* Generation Summary */}
-              <div className="rounded-2xl border border-white/[0.08] bg-[#0B0B0C] p-5 flex flex-wrap items-center justify-between gap-4 text-xs text-neutral-400">
+              <div className="rounded-[22px] border border-black/[0.08] bg-white p-5 flex flex-wrap items-center justify-between gap-4 text-xs text-[#141A12]/65">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                   <span className="tabular-nums">
-                    Generated: <strong className="text-white">{generatedCount}</strong> / {requestedCount} Shorts
+                    Generated: <strong className="text-[#141A12]">{generatedCount}</strong> / {requestedCount} Shorts
                   </span>
-                  <span className="text-neutral-700">·</span>
+                  <span>·</span>
                   <span className="tabular-nums">
                     Tokens billed:{' '}
-                    <strong className="text-white">
+                    <strong className="text-[#141A12]">
                       {formatTokenCount(shortsToMillitokens(generatedCount || requestedCount))}
                     </strong>
                   </span>
                   {typeof job.elapsed_sec === 'number' && (
                     <>
-                      <span className="text-neutral-700">·</span>
+                      <span>·</span>
                       <span className="tabular-nums">
-                        Processing time: <strong className="text-white">{Math.round(job.elapsed_sec)}s</strong>
+                        Processing time: <strong className="text-[#141A12]">{Math.round(job.elapsed_sec)}s</strong>
                       </span>
                     </>
                   )}
                   {job.subtitle_settings && (
                     <>
-                      <span className="text-neutral-700">·</span>
-                      <span>
-                        {job.subtitle_settings.fontFamily} ·{' '}
-                        {job.subtitle_settings.subjectTracking ? 'Subject tracking on' : 'Center crop'}
-                      </span>
+                      <span>·</span>
+                      <span>{job.subtitle_settings.fontFamily} · Subject tracking on</span>
                     </>
                   )}
                 </div>
 
                 <Link
-                  href="/generations"
-                  className="text-white hover:underline inline-flex items-center gap-1 font-medium"
+                  href="/settings"
+                  className="text-[#2B74E4] hover:underline inline-flex items-center gap-1 font-medium"
                 >
-                  View All Generations
+                  Check Token Ledger
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Link>
               </div>
@@ -397,18 +387,18 @@ export default function GenerateJobPage() {
               key="expired-view"
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              className="rounded-2xl border border-white/[0.08] bg-[#0B0B0C] p-6 sm:p-8 space-y-6"
+              className="rounded-[24px] border border-black/[0.08] bg-white p-6 sm:p-8 space-y-6 shadow-[0_16px_46px_rgba(16,32,68,0.08)]"
             >
               <div className="flex items-start gap-4">
-                <div className="w-11 h-11 rounded-2xl border border-white/10 bg-white/[0.04] flex items-center justify-center text-neutral-300 shrink-0">
+                <div className="w-11 h-11 rounded-2xl border border-black/10 bg-[#F5F7FA] flex items-center justify-center text-[#141A12] shrink-0">
                   <Trash2 className="w-5 h-5" />
                 </div>
                 <div className="space-y-1.5">
-                  <h2 className="font-display text-lg font-semibold text-white">
+                  <h2 className="font-display text-lg font-semibold text-[#141A12]">
                     5-Minute Download Window Closed
                   </h2>
-                  <p className="text-sm text-neutral-400">
-                    Temporary video files for this generation were automatically removed and the worker container has stopped. Your clip metadata stays saved below.
+                  <p className="text-sm text-[#141A12]/70">
+                    Temporary video files for this generation were automatically removed and the worker container has stopped.
                   </p>
                 </div>
               </div>
@@ -418,34 +408,28 @@ export default function GenerateJobPage() {
                   {job.clips.map((clip) => (
                     <div
                       key={clip.index}
-                      className="rounded-xl border border-white/[0.06] bg-black px-4 py-3 space-y-1"
+                      className="rounded-xl border border-black/[0.08] bg-[#F7F9FC] px-4 py-3 space-y-1"
                     >
-                      <div className="flex items-center justify-between text-xs text-neutral-400">
+                      <div className="flex items-center justify-between text-xs text-[#141A12]/60">
                         <span className="font-mono tabular-nums">Short #{clip.index}</span>
                         <span className="tabular-nums">{clip.duration_sec}s</span>
                       </div>
-                      <p className="text-sm font-medium text-neutral-200 line-clamp-1">
+                      <p className="text-sm font-medium text-[#141A12] line-clamp-1">
                         {clip.title}
                       </p>
-                      <p className="text-xs text-neutral-500">Video file expired</p>
+                      <p className="text-xs text-[#141A12]/50">Video file expired</p>
                     </div>
                   ))}
                 </div>
               )}
 
               <div className="flex flex-wrap items-center gap-3 pt-2">
-                <Link
-                  href="/dashboard"
-                  className="h-11 rounded-xl bg-white text-black px-5 inline-flex items-center gap-2 text-sm font-semibold hover:bg-neutral-200 transition-colors"
-                >
-                  Generate New Shorts
+                <Link href="/dashboard" className="btn-clipthat-black text-sm">
+                  <span>Generate New Shorts</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
-                <Link
-                  href="/generations"
-                  className="h-11 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.1] text-white px-5 inline-flex items-center gap-2 text-sm font-medium transition-colors"
-                >
-                  View Your Generations
+                <Link href="/settings" className="btn-clipthat-secondary text-sm">
+                  Check Token Ledger
                 </Link>
               </div>
             </motion.section>
@@ -454,44 +438,38 @@ export default function GenerateJobPage() {
               key="terminal-error-view"
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              className="rounded-2xl border border-white/[0.08] bg-[#0B0B0C] p-6 sm:p-8 space-y-5"
+              className="rounded-[24px] border border-black/[0.08] bg-white p-6 sm:p-8 space-y-5 shadow-[0_16px_46px_rgba(16,32,68,0.08)]"
             >
               <div className="flex items-start gap-4">
                 <div
                   className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${
                     isFailed
-                      ? 'border-rose-500/30 bg-rose-950/30 text-rose-300'
-                      : 'border-white/15 bg-white/[0.05] text-neutral-200'
+                      ? 'border-red-200 bg-red-50 text-red-600'
+                      : 'border-black/10 bg-[#F5F7FA] text-[#141A12]'
                   }`}
                 >
                   <XCircle className="w-5 h-5" />
                 </div>
                 <div className="space-y-1.5">
-                  <h2 className="font-display text-lg font-semibold text-white">
+                  <h2 className="font-display text-lg font-semibold text-[#141A12]">
                     {isCancelled ? 'Generation Cancelled' : 'Generation Could Not Complete'}
                   </h2>
-                  <p className="text-sm text-neutral-300">
+                  <p className="text-sm text-[#141A12]/75">
                     {job?.error || job?.message || 'Worker exited before finishing your Shorts.'}
                   </p>
-                  <p className="text-xs text-emerald-400">
+                  <p className="text-xs text-emerald-700 font-medium">
                     Any unused tokens for unrendered Shorts have been automatically returned to your balance.
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-3 pt-2">
-                <Link
-                  href="/dashboard"
-                  className="h-11 rounded-xl bg-white text-black px-5 inline-flex items-center gap-2 text-sm font-semibold hover:bg-neutral-200 transition-colors"
-                >
-                  Return to Dashboard
+                <Link href="/dashboard" className="btn-clipthat-black text-sm">
+                  <span>Return to Dashboard</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
-                <Link
-                  href="/generations"
-                  className="h-11 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.1] text-white px-5 inline-flex items-center gap-2 text-sm font-medium transition-colors"
-                >
-                  View History
+                <Link href="/settings" className="btn-clipthat-secondary text-sm">
+                  Check Token Ledger
                 </Link>
               </div>
             </motion.section>
@@ -503,19 +481,19 @@ export default function GenerateJobPage() {
               className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
             >
               {/* Connected Vertical Stepper */}
-              <div className="lg:col-span-8 rounded-2xl border border-white/[0.08] bg-[#0B0B0C] p-6 sm:p-8">
-                <div className="flex items-center justify-between mb-6 pb-4 border-b border-white/[0.07]">
+              <div className="lg:col-span-8 rounded-[24px] border border-black/[0.08] bg-white p-6 sm:p-8 shadow-[0_16px_46px_rgba(16,32,68,0.09)]">
+                <div className="flex items-center justify-between mb-6 pb-4 border-b border-black/[0.07]">
                   <div>
-                    <h2 className="font-display text-base font-semibold text-white">
+                    <h2 className="font-display text-base font-semibold text-[#141A12]">
                       Pipeline Progress
                     </h2>
-                    <p className="text-xs text-neutral-400 mt-0.5 tabular-nums">
+                    <p className="text-xs text-[#141A12]/60 mt-0.5 tabular-nums">
                       Step {Math.min(activeStepIndex + 1, GENERATION_STAGE_ORDER.length)} of{' '}
                       {GENERATION_STAGE_ORDER.length}
                     </p>
                   </div>
                   {typeof job?.elapsed_sec === 'number' && (
-                    <span className="font-mono text-xs tabular-nums text-neutral-400">
+                    <span className="font-mono text-xs tabular-nums text-[#141A12]/60">
                       {Math.round(job.elapsed_sec)}s elapsed
                     </span>
                   )}
@@ -529,11 +507,10 @@ export default function GenerateJobPage() {
 
                     return (
                       <li key={step.id} className="relative flex gap-4 pb-6 last:pb-0">
-                        {/* Vertical connecting track */}
                         {!isLast && (
                           <div
                             aria-hidden="true"
-                            className="absolute left-5 top-10 bottom-0 w-px bg-white/[0.09] overflow-hidden"
+                            className="absolute left-5 top-10 bottom-0 w-px bg-black/10 overflow-hidden"
                           >
                             <motion.div
                               initial={false}
@@ -542,52 +519,44 @@ export default function GenerateJobPage() {
                               }}
                               transition={{ duration: 0.45, ease: 'easeOut' }}
                               className={`w-full ${
-                                isCompleted ? 'bg-emerald-400' : 'bg-amber-300'
+                                isCompleted ? 'bg-emerald-600' : 'bg-[#2B74E4]'
                               }`}
                             />
                           </div>
                         )}
 
-                        {/* Step Icon Circle */}
                         <div
                           className={`relative z-10 w-10 h-10 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
                             isCompleted
-                              ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-700'
                               : isActive
-                                ? 'border-amber-300/60 bg-amber-400/15 text-amber-200'
-                                : 'border-white/10 bg-black text-neutral-600'
+                                ? 'border-[#2B74E4] bg-[#EEF4FF] text-[#2B74E4]'
+                                : 'border-black/12 bg-[#F8FAFC] text-[#141A12]/35'
                           }`}
                         >
-                          {isCompleted ? (
-                            <Check className="w-4 h-4" />
-                          ) : isActive ? (
-                            <span className="animate-pulse">{renderStageIcon(step.id)}</span>
-                          ) : (
-                            renderStageIcon(step.id)
-                          )}
+                          {isCompleted ? <Check className="w-4 h-4" /> : renderStageIcon(step.id)}
                         </div>
 
-                        {/* Label & Stage Detail */}
                         <div className="pt-1 min-w-0 flex-1">
                           <div className="flex items-center gap-2">
                             <p
                               className={`text-sm font-semibold ${
                                 isCompleted
-                                  ? 'text-neutral-200'
+                                  ? 'text-[#141A12]'
                                   : isActive
-                                    ? 'text-white'
-                                    : 'text-neutral-500'
+                                    ? 'text-[#2B74E4]'
+                                    : 'text-[#141A12]/45'
                               }`}
                             >
                               {step.title}
                             </p>
                             {isActive && (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300 shrink-0" />
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2B74E4] shrink-0" />
                             )}
                           </div>
                           <p
                             className={`text-xs mt-0.5 leading-relaxed ${
-                              isActive ? 'text-neutral-300' : 'text-neutral-500'
+                              isActive ? 'text-[#141A12]/78' : 'text-[#141A12]/50'
                             }`}
                           >
                             {isActive && job?.message ? job.message : step.description}
@@ -600,55 +569,53 @@ export default function GenerateJobPage() {
               </div>
 
               {/* Side Job Context Summary */}
-              <aside className="lg:col-span-4 rounded-2xl border border-white/[0.08] bg-[#0B0B0C] p-5 space-y-4">
-                <h3 className="font-display text-sm font-semibold text-white">
+              <aside className="lg:col-span-4 rounded-[24px] border border-black/[0.08] bg-white p-5 sm:p-6 shadow-[0_14px_40px_rgba(16,32,68,0.07)] space-y-4">
+                <h3 className="font-display text-sm font-semibold text-[#141A12]">
                   Generation Summary
                 </h3>
 
                 <dl className="space-y-3 text-xs">
                   <div className="flex items-center justify-between">
-                    <dt className="text-neutral-400">Requested Shorts</dt>
-                    <dd className="font-mono tabular-nums text-white font-semibold">
+                    <dt className="text-[#141A12]/60">Requested Shorts</dt>
+                    <dd className="font-mono tabular-nums text-[#141A12] font-semibold">
                       {requestedCount}
                     </dd>
                   </div>
                   <div className="flex items-center justify-between">
-                    <dt className="text-neutral-400">Token Allocation</dt>
-                    <dd className="font-mono tabular-nums text-white font-semibold">
+                    <dt className="text-[#141A12]/60">Token Allocation</dt>
+                    <dd className="font-mono tabular-nums text-[#141A12] font-semibold">
                       {formatTokenCount(shortsToMillitokens(requestedCount))} tokens
                     </dd>
                   </div>
                   {job?.subtitle_settings && (
                     <>
                       <div className="flex items-center justify-between">
-                        <dt className="text-neutral-400">Subtitle Font</dt>
-                        <dd className="text-neutral-200">{job.subtitle_settings.fontFamily}</dd>
+                        <dt className="text-[#141A12]/60">Subtitle Font</dt>
+                        <dd className="text-[#141A12] font-medium">{job.subtitle_settings.fontFamily}</dd>
                       </div>
                       <div className="flex items-center justify-between">
-                        <dt className="text-neutral-400">Subtitle Color</dt>
-                        <dd className="inline-flex items-center gap-1.5 font-mono text-neutral-200">
+                        <dt className="text-[#141A12]/60">Subtitle Color</dt>
+                        <dd className="inline-flex items-center gap-1.5 font-mono text-[#141A12]">
                           <span
-                            className="w-2.5 h-2.5 rounded-full border border-white/25"
+                            className="w-2.5 h-2.5 rounded-full border border-black/20"
                             style={{ backgroundColor: job.subtitle_settings.textColor }}
                           />
                           {job.subtitle_settings.textColor}
                         </dd>
                       </div>
                       <div className="flex items-center justify-between">
-                        <dt className="text-neutral-400">Subject Tracking</dt>
-                        <dd className="text-neutral-200">
-                          {job.subtitle_settings.subjectTracking ? 'Enabled' : 'Center crop'}
-                        </dd>
+                        <dt className="text-[#141A12]/60">Subject Tracking</dt>
+                        <dd className="text-[#141A12] font-medium">Always Enabled</dd>
                       </div>
                     </>
                   )}
                   <div className="flex items-center justify-between">
-                    <dt className="text-neutral-400">Download Retention</dt>
-                    <dd className="text-neutral-200 tabular-nums">5 minutes once ready</dd>
+                    <dt className="text-[#141A12]/60">Download Retention</dt>
+                    <dd className="text-[#141A12] tabular-nums">5 minutes once ready</dd>
                   </div>
                 </dl>
 
-                <div className="border-t border-white/[0.07] pt-3 text-xs text-neutral-400 leading-relaxed">
+                <div className="border-t border-black/[0.07] pt-3 text-xs text-[#141A12]/65 leading-relaxed">
                   If the worker stops or cancels before completion, tokens are refunded automatically.
                 </div>
               </aside>
@@ -656,6 +623,6 @@ export default function GenerateJobPage() {
           )}
         </AnimatePresence>
       </main>
-    </div>
+    </WorkspaceShell>
   );
 }

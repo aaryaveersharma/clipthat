@@ -9,10 +9,10 @@ import {
   assertSameOriginMutation,
   createGenerationRecord,
   deductTokensAtomic,
-  getAuthenticatedUser,
+  getAuthenticatedUserProfile,
   refundTokensForJob,
-  toPublicProfile,
-} from '@/src/lib/clipthat-store';
+} from '@/src/lib/supabase-store';
+import { isSupabaseServerConfigured } from '@/src/lib/supabase/config';
 import {
   enforceAllGuards,
   estimateJobCost,
@@ -52,7 +52,20 @@ export async function POST(request: Request) {
 
     const cfg = getEnvConfig();
     const authorizedTest = isAuthorizedCostTestRequest(request, cfg);
-    const user = getAuthenticatedUser(request);
+
+    if (!authorizedTest && !isSupabaseServerConfigured()) {
+      return NextResponse.json(
+        {
+          code: 'SUPABASE_NOT_CONFIGURED',
+          detail: 'Supabase authentication and token ledger are not configured on this server.',
+        },
+        { status: 503 }
+      );
+    }
+
+    const user = isSupabaseServerConfigured()
+      ? await getAuthenticatedUserProfile().catch(() => null)
+      : null;
 
     if (!user && !authorizedTest) {
       return NextResponse.json(
@@ -145,9 +158,9 @@ export async function POST(request: Request) {
     const jobId = crypto.randomUUID();
     const jobToken = crypto.randomBytes(24).toString('hex');
 
-    // Atomically deduct fractional tokens (0.2 per Short) before spawning Fargate task
+    // Atomically deduct fractional tokens (0.2 per Short) in Supabase PostgreSQL before spawning Fargate task
     if (user) {
-      const deductRes = deductTokensAtomic({
+      const deductRes = await deductTokensAtomic({
         userId: user.id,
         jobId,
         costMillitokens: requiredMillitokens,
@@ -186,7 +199,7 @@ export async function POST(request: Request) {
       needsCookieStream = launched.needsCookieStream;
     } catch (launchErr) {
       if (user) {
-        refundTokensForJob({
+        await refundTokensForJob({
           userId: user.id,
           jobId,
           ratio: 1.0,
@@ -224,7 +237,7 @@ export async function POST(request: Request) {
     }...`;
 
     if (user) {
-      createGenerationRecord({
+      await createGenerationRecord({
         jobId,
         userId: user.id,
         youtubeUrl: canonicalUrl,
@@ -235,6 +248,10 @@ export async function POST(request: Request) {
       });
     }
 
+    const updatedUser = user
+      ? await getAuthenticatedUserProfile().catch(() => user)
+      : null;
+
     return NextResponse.json({
       job_id: jobId,
       stage: 'ecs_provisioning',
@@ -244,7 +261,7 @@ export async function POST(request: Request) {
       cost_estimate_usd: costPlan.estimatedUsd,
       cost_ceiling_usd: costPlan.ceilingUsd,
       tokens_charged: Number((requiredMillitokens / 1000).toFixed(2)),
-      user: user ? toPublicProfile(user) : null,
+      user: updatedUser,
       message: initMsg,
     });
   } catch (err) {

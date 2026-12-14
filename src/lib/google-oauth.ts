@@ -1,9 +1,16 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { attachSessionCookie } from '@/src/lib/auth-http';
-import { createSessionToken, upsertGoogleUser } from '@/src/lib/clipthat-store';
+import {
+  claimReferralForUser,
+  ensureProfileForAuthUser,
+  normalizeEmail,
+} from '@/src/lib/supabase-store';
+import { getSupabaseAdminClient, SupabaseNotConfiguredError } from '@/src/lib/supabase/admin';
+import { getSupabasePublicConfig } from '@/src/lib/supabase/config';
+import { createSupabaseServerClient } from '@/src/lib/supabase/server';
 
 export const OAUTH_NONCE_COOKIE = 'clipthat_oauth_nonce';
+export const REFERRAL_COOKIE_NAME = 'clipthat_ref_code';
 
 export function resolveAppOrigin(request: Request): string {
   const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
@@ -46,53 +53,189 @@ function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
-export function startGoogleOAuthRedirect(request: Request): NextResponse {
-  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
-  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
+export async function startGoogleOAuthRedirect(request: Request): Promise<NextResponse> {
   const origin = resolveAppOrigin(request);
   const url = new URL(request.url);
   const safeNext = sanitizeNextPath(url.searchParams.get('next'));
+  const refCode = (url.searchParams.get('ref') || readCookie(request, REFERRAL_COOKIE_NAME) || '')
+    .trim()
+    .toUpperCase();
 
-  if (!clientId || !clientSecret) {
+  const supaConfig = getSupabasePublicConfig();
+  if (!supaConfig.configured) {
     const errUrl = new URL('/auth', origin);
     errUrl.searchParams.set('next', safeNext);
     errUrl.searchParams.set(
       'error',
-      'Google sign-in is not yet connected (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET). Please sign in or create an account with email and password.'
+      'Supabase authentication is not configured yet on this server.'
     );
     return NextResponse.redirect(errUrl);
   }
 
-  const redirectUri = resolveGoogleRedirectUri(request);
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const statePayload = Buffer.from(
-    JSON.stringify({ nonce, next: safeNext }),
-    'utf-8'
-  ).toString('base64url');
+  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
 
-  const googleUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-  googleUrl.searchParams.set('client_id', clientId);
-  googleUrl.searchParams.set('redirect_uri', redirectUri);
-  googleUrl.searchParams.set('response_type', 'code');
-  googleUrl.searchParams.set('scope', 'openid email profile');
-  googleUrl.searchParams.set('access_type', 'online');
-  googleUrl.searchParams.set('prompt', 'select_account');
-  googleUrl.searchParams.set('state', statePayload);
+  // If custom Google OAuth client is configured for clipthat.in/auth/google/callback, use it and bridge into Supabase Auth session
+  if (clientId && clientSecret) {
+    const redirectUri = resolveGoogleRedirectUri(request);
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const statePayload = Buffer.from(
+      JSON.stringify({ nonce, next: safeNext, ref: refCode || undefined }),
+      'utf-8'
+    ).toString('base64url');
 
-  const res = NextResponse.redirect(googleUrl);
-  const isHttps = origin.startsWith('https://');
-  // Top-level OAuth navigation returns via GET; SameSite=Lax + Secure ensures reliable delivery across all browsers
-  res.headers.append(
-    'Set-Cookie',
-    [
-      `${OAUTH_NONCE_COOKIE}=${nonce}`,
-      'Path=/',
-      'Max-Age=600',
-      'HttpOnly',
-      ...(isHttps ? ['Secure', 'SameSite=Lax'] : ['SameSite=Lax']),
-    ].join('; ')
+    const googleUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    googleUrl.searchParams.set('client_id', clientId);
+    googleUrl.searchParams.set('redirect_uri', redirectUri);
+    googleUrl.searchParams.set('response_type', 'code');
+    googleUrl.searchParams.set('scope', 'openid email profile');
+    googleUrl.searchParams.set('access_type', 'online');
+    googleUrl.searchParams.set('prompt', 'select_account');
+    googleUrl.searchParams.set('state', statePayload);
+
+    const res = NextResponse.redirect(googleUrl);
+    const isHttps = origin.startsWith('https://');
+    res.headers.append(
+      'Set-Cookie',
+      [
+        `${OAUTH_NONCE_COOKIE}=${nonce}`,
+        'Path=/',
+        'Max-Age=600',
+        'HttpOnly',
+        ...(isHttps ? ['Secure', 'SameSite=Lax'] : ['SameSite=Lax']),
+      ].join('; ')
+    );
+    if (refCode) {
+      res.headers.append(
+        'Set-Cookie',
+        [
+          `${REFERRAL_COOKIE_NAME}=${encodeURIComponent(refCode)}`,
+          'Path=/',
+          'Max-Age=3600',
+          'HttpOnly',
+          ...(isHttps ? ['Secure', 'SameSite=Lax'] : ['SameSite=Lax']),
+        ].join('; ')
+      );
+    }
+    return res;
+  }
+
+  // Fallback: Use Supabase Auth native Google OAuth PKCE flow directly
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    const errUrl = new URL('/auth', origin);
+    errUrl.searchParams.set('next', safeNext);
+    errUrl.searchParams.set('error', 'Authentication service unavailable.');
+    return NextResponse.redirect(errUrl);
+  }
+
+  const callbackUrl = new URL('/auth/callback', origin);
+  callbackUrl.searchParams.set('next', safeNext);
+  if (refCode) callbackUrl.searchParams.set('ref', refCode);
+
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: callbackUrl.toString(),
+      queryParams: { prompt: 'select_account' },
+    },
+  });
+
+  if (error || !data.url) {
+    const errUrl = new URL('/auth', origin);
+    errUrl.searchParams.set('next', safeNext);
+    errUrl.searchParams.set(
+      'error',
+      error?.message || 'Google OAuth provider is not configured in Supabase yet.'
+    );
+    return NextResponse.redirect(errUrl);
+  }
+
+  return NextResponse.redirect(data.url);
+}
+
+async function signIntoSupabaseWithGoogleProfile(params: {
+  idToken?: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+}): Promise<{ userId: string }> {
+  const supabase = await createSupabaseServerClient({ persistent: true });
+  const admin = getSupabaseAdminClient();
+  if (!supabase) throw new SupabaseNotConfiguredError();
+
+  // 1) Try native Supabase signInWithIdToken when Supabase Google provider accepts this client ID
+  if (params.idToken) {
+    const { data, error } = await supabase.auth.signInWithIdToken({
+      provider: 'google',
+      token: params.idToken,
+    });
+    if (!error && data.user) {
+      await ensureProfileForAuthUser(data.user);
+      return { userId: data.user.id };
+    }
+  }
+
+  // 2) Guaranteed server bridge: find or create verified Supabase Auth user and issue real Supabase session via OTP link verification
+  const cleanEmail = normalizeEmail(params.email);
+  const { data: listData } = await admin.auth.admin.listUsers({ page: 1, perPage: 1000 });
+  const existingAuthUser = listData?.users?.find(
+    (u) => normalizeEmail(u.email || '') === cleanEmail
   );
-  return res;
+
+  let targetUser = existingAuthUser || null;
+  if (!targetUser) {
+    const { data: created, error: createErr } = await admin.auth.admin.createUser({
+      email: cleanEmail,
+      email_confirm: true,
+      user_metadata: {
+        name: params.name,
+        full_name: params.name,
+        avatar_url: params.avatarUrl,
+      },
+      app_metadata: {
+        provider: 'google',
+        providers: ['google'],
+      },
+    });
+    if (createErr || !created.user) {
+      throw new Error(createErr?.message || 'Unable to create Supabase user for Google sign-in.');
+    }
+    targetUser = created.user;
+  }
+
+  await ensureProfileForAuthUser(targetUser);
+
+  const { data: linkData, error: linkErr } = await admin.auth.admin.generateLink({
+    type: 'magiclink',
+    email: cleanEmail,
+  });
+
+  const tokenHash = linkData?.properties?.hashed_token;
+  if (linkErr || !tokenHash) {
+    throw new Error(linkErr?.message || 'Unable to establish Supabase session after Google login.');
+  }
+
+  const { data: verified, error: verifyErr } = await supabase.auth.verifyOtp({
+    token_hash: tokenHash,
+    type: 'magiclink',
+  });
+  if (verifyErr || !verified.user) {
+    throw new Error(verifyErr?.message || 'Failed to verify Supabase session.');
+  }
+
+  // Keep Google metadata synced cleanly
+  await admin
+    .from('profiles')
+    .update({
+      name: params.name.slice(0, 80),
+      avatar_url: params.avatarUrl,
+      provider: 'google',
+      last_active_at: new Date().toISOString(),
+    })
+    .eq('id', verified.user.id);
+
+  return { userId: verified.user.id };
 }
 
 export async function handleGoogleOAuthCallback(request: Request): Promise<NextResponse> {
@@ -104,12 +247,14 @@ export async function handleGoogleOAuthCallback(request: Request): Promise<NextR
 
   let nextPath = '/dashboard';
   let expectedNonce = '';
+  let stateRef = '';
   try {
     const parsedState = JSON.parse(
       Buffer.from(stateParam, 'base64url').toString('utf-8')
-    ) as { nonce?: string; next?: string };
+    ) as { nonce?: string; next?: string; ref?: string };
     expectedNonce = parsedState.nonce || '';
     nextPath = sanitizeNextPath(parsedState.next);
+    stateRef = (parsedState.ref || '').trim().toUpperCase();
   } catch {
     // Handled by nonce verification below
   }
@@ -158,7 +303,10 @@ export async function handleGoogleOAuthCallback(request: Request): Promise<NextR
         `Failed to exchange Google authorization code (${tokenRes.status}). ${errBody.slice(0, 120)}`
       );
     }
-    const tokenData = (await tokenRes.json()) as { access_token?: string };
+    const tokenData = (await tokenRes.json()) as {
+      access_token?: string;
+      id_token?: string;
+    };
     if (!tokenData.access_token) {
       throw new Error('Missing access token from Google.');
     }
@@ -180,17 +328,19 @@ export async function handleGoogleOAuthCallback(request: Request): Promise<NextR
       throw new Error('Google account does not expose a verified email address.');
     }
 
-    const user = upsertGoogleUser({
-      googleSub: profile.sub,
+    const { userId } = await signIntoSupabaseWithGoogleProfile({
+      idToken: tokenData.id_token,
       email: profile.email,
       name: profile.name || profile.email.split('@')[0] || 'Creator',
       avatarUrl: profile.picture || null,
     });
-    const sessionToken = createSessionToken(user.id);
-    const res = NextResponse.redirect(new URL(nextPath, origin));
-    attachSessionCookie(request, res, sessionToken);
 
-    // Clear temporary nonce cookie
+    const refToClaim = stateRef || (readCookie(request, REFERRAL_COOKIE_NAME) || '').trim().toUpperCase();
+    if (refToClaim) {
+      await claimReferralForUser({ userId, referralCode: refToClaim });
+    }
+
+    const res = NextResponse.redirect(new URL(nextPath, origin));
     const isHttps = origin.startsWith('https://');
     res.headers.append(
       'Set-Cookie',

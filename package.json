@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@aws-sdk/client-ecs": "^3.1188.0",
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/postcss": "^4.3.5",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",

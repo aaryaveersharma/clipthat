@@ -1,43 +1,80 @@
 import { NextResponse } from 'next/server';
 import {
   assertSameOriginMutation,
-  getAuthenticatedUser,
+  getAuthenticatedUserProfile,
   listUserLedger,
-  toPublicProfile,
   updateUserPreferences,
-} from '@/src/lib/clipthat-store';
+} from '@/src/lib/supabase-store';
+import { isSupabaseServerConfigured } from '@/src/lib/supabase/config';
 import type { SubtitleCustomization } from '@/src/shared/types';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(request: Request) {
-  const user = getAuthenticatedUser(request);
+export async function GET() {
+  const supabaseConfigured = isSupabaseServerConfigured();
   const googleOAuthConfigured = Boolean(
-    process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
+    supabaseConfigured &&
+      ((process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()) ||
+        true)
   );
-  if (!user) {
+
+  if (!supabaseConfigured) {
     return NextResponse.json(
       {
         authenticated: false,
         user: null,
+        supabaseConfigured: false,
+        googleOAuthConfigured: false,
+      },
+      { status: 200 }
+    );
+  }
+
+  try {
+    const user = await getAuthenticatedUserProfile();
+    if (!user) {
+      return NextResponse.json(
+        {
+          authenticated: false,
+          user: null,
+          supabaseConfigured: true,
+          googleOAuthConfigured,
+        },
+        { status: 200 }
+      );
+    }
+    const ledger = await listUserLedger(user.id, 30);
+    return NextResponse.json({
+      authenticated: true,
+      user,
+      ledger,
+      supabaseConfigured: true,
+      googleOAuthConfigured,
+    });
+  } catch {
+    return NextResponse.json(
+      {
+        authenticated: false,
+        user: null,
+        supabaseConfigured: true,
         googleOAuthConfigured,
       },
       { status: 200 }
     );
   }
-  return NextResponse.json({
-    authenticated: true,
-    user: toPublicProfile(user),
-    ledger: listUserLedger(user.id).slice(0, 30),
-    googleOAuthConfigured,
-  });
 }
 
 export async function PATCH(request: Request) {
   if (!assertSameOriginMutation(request)) {
     return NextResponse.json({ detail: 'Invalid request origin.' }, { status: 403 });
   }
-  const user = getAuthenticatedUser(request);
+  if (!isSupabaseServerConfigured()) {
+    return NextResponse.json(
+      { detail: 'Supabase authentication is not configured on this server.' },
+      { status: 503 }
+    );
+  }
+  const user = await getAuthenticatedUserProfile();
   if (!user) {
     return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
   }
@@ -47,8 +84,8 @@ export async function PATCH(request: Request) {
       defaultShorts?: number;
       subtitleSettings?: Partial<SubtitleCustomization>;
     };
-    const updated = updateUserPreferences(user.id, body);
-    return NextResponse.json({ user: toPublicProfile(updated) });
+    const updated = await updateUserPreferences(user.id, body);
+    return NextResponse.json({ user: updated });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to update preferences.';
     return NextResponse.json({ detail: msg }, { status: 400 });

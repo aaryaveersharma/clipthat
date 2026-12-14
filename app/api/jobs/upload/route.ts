@@ -21,7 +21,7 @@ import {
   waitForWorkerReady,
 } from '@/src/lib/clipforge-aws';
 import { getPostReadyRetentionSeconds } from '@/src/shared/clipthat-config';
-import { getAuthenticatedUser } from '@/src/lib/clipthat-store';
+import { getAuthenticatedUserProfile } from '@/src/lib/supabase-store';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -50,7 +50,7 @@ async function probeDurationIfAvailable(filePath: string): Promise<number | null
 export async function POST(request: Request) {
   let tempPath = '';
   try {
-    const authUser = getAuthenticatedUser(request);
+    const authUser = await getAuthenticatedUserProfile().catch(() => null);
     if (!authUser) {
       return NextResponse.json(
         { detail: 'Please sign in to start generating Shorts.' },

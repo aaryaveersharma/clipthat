@@ -1,82 +1,100 @@
 import { NextResponse } from 'next/server';
 import {
-  CLIPPER_HUB_INITIAL_CREDITS,
-  CLIPPER_HUB_MAX_CREDITS,
-} from '@/src/shared/clipthat-config';
-import {
   assertSameOriginMutation,
-  getAuthenticatedUser,
-  getClipperHubRecord,
-  registerClipperHubPage,
-  submitClipperHubPost,
-  toPublicProfile,
-} from '@/src/lib/clipthat-store';
+  getAuthenticatedUserProfile,
+  joinClipperHubWaitlist,
+} from '@/src/lib/supabase-store';
+import { isSupabaseServerConfigured } from '@/src/lib/supabase/config';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(request: Request) {
-  const user = getAuthenticatedUser(request);
-  if (!user) {
-    return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+export async function GET() {
+  if (!isSupabaseServerConfigured()) {
+    return NextResponse.json(
+      {
+        waitlistOnly: true,
+        freeTokensOnJoin: 0,
+        supabaseConfigured: false,
+        user: null,
+        waitlisted: false,
+      },
+      { status: 200 }
+    );
   }
-  return NextResponse.json({
-    hub: getClipperHubRecord(user.id),
-    user: toPublicProfile(user),
-    rules: {
-      initialCredits: CLIPPER_HUB_INITIAL_CREDITS,
-      maxCredits: CLIPPER_HUB_MAX_CREDITS,
-      automatedSocialVerification: false,
-    },
-  });
+
+  try {
+    const user = await getAuthenticatedUserProfile();
+    return NextResponse.json({
+      waitlistOnly: true,
+      freeTokensOnJoin: 0,
+      supabaseConfigured: true,
+      user,
+      waitlisted: Boolean(user?.clipperHub.waitlisted),
+      registration: user?.clipperHub.waitlisted ? user.clipperHub : null,
+    });
+  } catch {
+    return NextResponse.json({
+      waitlistOnly: true,
+      freeTokensOnJoin: 0,
+      supabaseConfigured: true,
+      user: null,
+      waitlisted: false,
+    });
+  }
 }
 
 export async function POST(request: Request) {
   if (!assertSameOriginMutation(request)) {
     return NextResponse.json({ detail: 'Invalid request origin.' }, { status: 403 });
   }
-  const user = getAuthenticatedUser(request);
-  if (!user) {
-    return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+  if (!isSupabaseServerConfigured()) {
+    return NextResponse.json(
+      {
+        code: 'SUPABASE_NOT_CONFIGURED',
+        detail:
+          'Clipper Hub waitlist cannot save registrations because Supabase is not configured on this server yet.',
+      },
+      { status: 503 }
+    );
   }
 
   try {
+    const authUser = await getAuthenticatedUserProfile().catch(() => null);
     const body = (await request.json()) as {
-      action?: 'register' | 'submit_post';
+      email?: string;
+      name?: string;
       pageName?: string;
       platform?: string;
       handleOrUrl?: string;
-      postUrl?: string;
-      note?: string;
-      hasPromoEndingDeclared?: boolean;
     };
 
-    if (body.action === 'submit_post') {
-      const submission = submitClipperHubPost({
-        userId: user.id,
-        postUrl: String(body.postUrl || ''),
-        platform: String(body.platform || ''),
-        note: String(body.note || ''),
-        hasPromoEndingDeclared: Boolean(body.hasPromoEndingDeclared),
-      });
-      return NextResponse.json({
-        submission,
-        hub: getClipperHubRecord(user.id),
-        user: toPublicProfile(user),
-      });
-    }
+    const email = String(body.email || authUser?.email || '').trim();
+    const name = String(body.name || authUser?.name || '').trim();
 
-    const hub = registerClipperHubPage({
-      userId: user.id,
+    const entry = await joinClipperHubWaitlist({
+      userId: authUser?.id || null,
+      email,
+      name,
       pageName: String(body.pageName || ''),
       platform: String(body.platform || 'YouTube Shorts'),
       handleOrUrl: String(body.handleOrUrl || ''),
     });
-    return NextResponse.json({
-      hub,
-      user: toPublicProfile(user),
-    });
+
+    const updatedProfile = authUser ? await getAuthenticatedUserProfile().catch(() => authUser) : null;
+
+    return NextResponse.json(
+      {
+        waitlisted: true,
+        freeTokensAwarded: 0,
+        entry,
+        user: updatedProfile,
+        message: 'You are on the Clipper Hub waitlist. We will notify you when clipping cohort access opens.',
+      },
+      { status: 201 }
+    );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to process Clipper Hub request.';
-    return NextResponse.json({ detail: msg }, { status: 400 });
+    const msg = err instanceof Error ? err.message : 'Unable to save waitlist registration.';
+    const status = msg.toLowerCase().includes('already registered') ? 409 : 400;
+    return NextResponse.json({ detail: msg }, { status });
   }
 }

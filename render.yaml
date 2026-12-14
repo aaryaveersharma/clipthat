@@ -25,6 +25,12 @@ services:
         value: "3000"
       - key: POST_READY_RETENTION_SECONDS
         value: "300"
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET
@@ -35,3 +41,5 @@ services:
         sync: false
       - key: SESSION_SECRET
         sync: false
+      - key: REFERRAL_REWARDS_ENABLED
+        value: "false"

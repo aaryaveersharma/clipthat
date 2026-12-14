@@ -1,0 +1,61 @@
+'use client';
+
+import React from 'react';
+
+export interface ConnectedStepItem {
+  number: number;
+  title: string;
+  description?: string;
+  content?: React.ReactNode;
+  active?: boolean;
+}
+
+interface ConnectedNumberedStepsProps {
+  steps: ConnectedStepItem[];
+  className?: string;
+}
+
+export function ConnectedNumberedSteps({
+  steps,
+  className = '',
+}: ConnectedNumberedStepsProps) {
+  return (
+    <ol className={`relative ${className}`}>
+      {steps.map((step, index) => {
+        const isLast = index === steps.length - 1;
+        return (
+          <li key={step.number} className="relative flex gap-4 sm:gap-5 pb-7 last:pb-0">
+            {!isLast && (
+              <div
+                aria-hidden="true"
+                className="absolute left-[15px] top-9 bottom-0 w-[1.5px] bg-[#141A12]/14"
+              />
+            )}
+
+            <div
+              className={`relative z-10 h-8 w-8 rounded-full flex items-center justify-center shrink-0 font-mono text-xs font-semibold tabular-nums border transition-colors ${
+                step.active
+                  ? 'bg-[#141A12] border-[#141A12] text-white shadow-sm'
+                  : 'bg-white border-[#141A12]/22 text-[#141A12]'
+              }`}
+            >
+              {step.number}
+            </div>
+
+            <div className="min-w-0 flex-1 pt-0.5">
+              <h3 className="font-display text-base sm:text-lg font-medium tracking-[-0.015em] text-[#141A12]">
+                {step.title}
+              </h3>
+              {step.description && (
+                <p className="mt-1 text-sm text-[#141A12]/72 leading-relaxed">
+                  {step.description}
+                </p>
+              )}
+              {step.content && <div className="mt-3.5">{step.content}</div>}
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}

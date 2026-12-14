@@ -2,50 +2,48 @@
 
 import React from 'react';
 import Link from 'next/link';
-import {
-  ArrowRight,
-  Clock,
-  Coins,
-  HelpCircle,
-  RotateCcw,
-  ShieldCheck,
-  Sparkles,
-} from 'lucide-react';
-import { WorkspaceHeader } from '@/src/components/WorkspaceHeader';
+import { ArrowRight, HelpCircle } from 'lucide-react';
+import { ConnectedNumberedSteps } from '@/src/components/ConnectedNumberedSteps';
+import { WorkspaceShell } from '@/src/components/WorkspaceShell';
 
-const SUPPORT_TOPICS = [
+const SUPPORT_STEPS = [
   {
-    icon: Coins,
+    number: 1,
     title: 'How Token Pricing Works',
-    body: 'ClipThat has zero monthly subscriptions or locked plans. Tokens cost ₹249 per 10 tokens (computed proportionally for custom amounts between ₹99 and ₹10,000), and generating 1 vertical Short costs 0.2 tokens — so 1 token gives you 5 Shorts.',
+    description:
+      'ClipThat has zero monthly subscriptions. Tokens cost ₹249 per 10 tokens (custom top-ups ₹99–₹10,000), and each exported vertical Short uses 0.2 tokens — 1 token produces 5 Shorts.',
     actionLabel: 'Open Token Calculator',
     actionHref: '/buy-tokens',
   },
   {
-    icon: Clock,
-    title: '5-Minute Download Window & Storage Policy',
-    body: 'Once your Shorts finish rendering, individual MP4 downloads and the combined ZIP archive stay available for 5 minutes. After 5 minutes, temporary worker storage is deleted automatically and the ephemeral cloud worker shuts down.',
-    actionLabel: 'View Your Generations',
-    actionHref: '/generations',
-  },
-  {
-    icon: RotateCcw,
-    title: 'Automatic Refunds on Cancel or Failure',
-    body: 'If you cancel an active generation or the cloud worker stops before delivering Shorts, unused tokens are returned automatically and logged in your account token ledger.',
-    actionLabel: 'Check Token Ledger',
-    actionHref: '/settings',
-  },
-  {
-    icon: Sparkles,
-    title: 'Subject Tracking & Custom Subtitles',
-    body: 'Enable Subject Tracking in Select Captions to track speakers horizontally within 9:16 vertical framing without distorting aspect ratio. Choose verified system fonts, colors, sizes, outlines, and placement with live preview before generating.',
+    number: 2,
+    title: 'Paste a Public YouTube URL & Customize',
+    description:
+      'Paste any public YouTube link up to 30 minutes on the Dashboard. Pick 1–5 Shorts, customize subtitle font, color, size, and placement with live 9:16 preview before starting.',
     actionLabel: 'Open Dashboard',
     actionHref: '/dashboard',
   },
   {
-    icon: ShieldCheck,
-    title: 'Clipper Hub Rules & Manual Review',
-    body: 'Registering your dedicated clipping page in Clipper Hub awards 1 starting credit (max 50 promo credits). Submit public clip links containing the required ClipThat promotional ending for manual verification. Deleting verified clips revokes awarded promo credits.',
+    number: 3,
+    title: '5-Minute Download Window & Ephemeral Storage',
+    description:
+      'Once your Shorts finish rendering, individual MP4 files and the combined ZIP download stay available for 5 minutes. When the countdown ends, temporary worker storage is wiped and shut down.',
+    actionLabel: 'Open Dashboard',
+    actionHref: '/dashboard',
+  },
+  {
+    number: 4,
+    title: 'Automatic Refunds on Cancel or Failure',
+    description:
+      'If you cancel an active generation or the cloud worker stops before delivering clips, unused tokens are returned automatically and logged in your immutable token ledger.',
+    actionLabel: 'Check Token Ledger',
+    actionHref: '/settings',
+  },
+  {
+    number: 5,
+    title: 'Clipper Hub Waitlist & Friend Referrals',
+    description:
+      'Join the waitlist on Clipper Hub for upcoming clipping-page cohorts, or visit the Referral page to grab your unique invite link.',
     actionLabel: 'Go to Clipper Hub',
     actionHref: '/clipper-hub',
   },
@@ -53,57 +51,41 @@ const SUPPORT_TOPICS = [
 
 export default function SupportPage() {
   return (
-    <div className="min-h-screen bg-black text-white">
-      <WorkspaceHeader tone="dark" />
-
-      <main className="mx-auto max-w-[920px] px-4 sm:px-6 py-10 sm:py-14 space-y-8">
-        <div className="border-b border-white/[0.08] pb-6 space-y-2">
-          <div className="inline-flex items-center gap-2 text-xs text-neutral-400">
+    <WorkspaceShell>
+      <main className="mx-auto w-full max-w-[880px] px-4 sm:px-6 py-10 sm:py-14 space-y-8">
+        <div className="text-white space-y-2">
+          <div className="inline-flex items-center gap-2 text-xs font-mono text-white/85 uppercase tracking-wider">
             <HelpCircle className="w-4 h-4" />
-            Help & Support
+            <span>Creator Support Guide</span>
           </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-white">
-            Creator Support Guide
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-[-0.025em]">
+            Everything you need in 5 steps
           </h1>
-          <p className="text-sm text-neutral-400 max-w-2xl">
-            Everything you need to know about token billing, temporary 5-minute downloads, subtitle styling, and automatic refunds.
+          <p className="text-sm sm:text-base text-white/88 max-w-2xl leading-relaxed">
+            Token rates, temporary 5-minute downloads, burned captions with automatic subject tracking, and refund rules.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-4">
-          {SUPPORT_TOPICS.map((topic) => {
-            const Icon = topic.icon;
-            return (
-              <section
-                key={topic.title}
-                className="rounded-2xl border border-white/[0.08] bg-[#0B0B0C] p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-5"
-              >
-                <div className="flex items-start gap-4">
-                  <div className="w-10 h-10 rounded-xl border border-white/10 bg-white/[0.04] flex items-center justify-center text-neutral-200 shrink-0">
-                    <Icon className="w-4 h-4" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h2 className="font-display text-base font-semibold text-white">
-                      {topic.title}
-                    </h2>
-                    <p className="text-sm text-neutral-400 leading-relaxed max-w-2xl">
-                      {topic.body}
-                    </p>
-                  </div>
-                </div>
-
+        <section className="rounded-[26px] border border-black/[0.08] bg-white p-6 sm:p-9 shadow-[0_18px_50px_rgba(16,32,68,0.1)]">
+          <ConnectedNumberedSteps
+            steps={SUPPORT_STEPS.map((item) => ({
+              number: item.number,
+              title: item.title,
+              description: item.description,
+              active: item.number === 1,
+              content: (
                 <Link
-                  href={topic.actionHref}
-                  className="h-10 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.1] text-white px-4 inline-flex items-center justify-center gap-2 text-xs font-medium transition-colors shrink-0"
+                  href={item.actionHref}
+                  className="btn-clipthat-secondary text-xs sm:text-sm"
                 >
-                  {topic.actionLabel}
+                  <span>{item.actionLabel}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Link>
-              </section>
-            );
-          })}
-        </div>
+              ),
+            }))}
+          />
+        </section>
       </main>
-    </div>
+    </WorkspaceShell>
   );
 }
