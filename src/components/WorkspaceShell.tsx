@@ -26,9 +26,6 @@ export function WorkspaceShell({
 
       {/* Refero-style sliding push canvas (no full-screen dark backdrop overlay) */}
       <div
-        onClick={() => {
-          if (drawerOpen) setDrawerOpen(false);
-        }}
         className={`relative z-10 min-h-screen flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           drawerOpen ? 'translate-x-[272px] will-change-transform' : ''
         }`}
@@ -39,7 +36,14 @@ export function WorkspaceShell({
             onToggleMenu={() => setDrawerOpen((prev) => !prev)}
           />
         )}
-        <div className="flex-1 flex flex-col">{children}</div>
+        <div
+          onClick={() => {
+            if (drawerOpen) setDrawerOpen(false);
+          }}
+          className="flex-1 flex flex-col"
+        >
+          {children}
+        </div>
       </div>
     </div>
   );

@@ -32,17 +32,20 @@ export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHea
           {onToggleMenu && (
             <button
               type="button"
-              onClick={onToggleMenu}
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleMenu();
+              }}
               aria-expanded={menuOpen}
               aria-label={menuOpen ? 'Close workspace menu' : 'Open workspace menu'}
-              className="h-10 w-10 rounded-xl border border-white/35 bg-white/88 hover:bg-white text-[#141A12] flex items-center justify-center shadow-sm transition-colors shrink-0 cursor-pointer"
+              className="h-12 w-12 -ml-1 rounded-xl border border-white/35 bg-white/88 hover:bg-white text-[#141A12] flex items-center justify-center shadow-sm transition-colors shrink-0 cursor-pointer"
             >
               <Menu className="w-4 h-4" />
             </button>
           )}
 
           <Link
-            href={user ? '/dashboard' : '/'}
+            href="/dashboard"
             className="inline-flex items-center py-1 transition-opacity hover:opacity-90 shrink-0"
           >
             <BrandLogo

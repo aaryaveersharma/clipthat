@@ -76,7 +76,7 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
       <div className="flex flex-col min-h-0 overflow-y-auto">
         <div className="px-4 h-16 flex items-center justify-between border-b border-white/[0.06]">
           <Link
-            href="/"
+            href="/dashboard"
             onClick={onClose}
             className="inline-flex items-center py-1 hover:opacity-90 transition-opacity"
           >
