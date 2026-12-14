@@ -16,7 +16,7 @@ interface WorkspaceHeaderProps {
 
 export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHeaderProps) {
   const { user } = useAuth();
-  const navbarVisible = useNavbarScrollVisibility({ forceVisible: true });
+  const navbarVisible = useNavbarScrollVisibility({ forceVisible: menuOpen });
 
   return (
     <header
