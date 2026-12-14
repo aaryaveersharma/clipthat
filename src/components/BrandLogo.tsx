@@ -25,7 +25,7 @@ export function BrandLogo({
   loading,
   decoding = 'async',
 }: BrandLogoProps) {
-  const { getConfig } = useBrandLogo();
+  const { getConfig, ready } = useBrandLogo();
   const config = getConfig(placement);
 
   return (
@@ -43,6 +43,8 @@ export function BrandLogo({
           transform: `translate3d(${config.offsetX}px, ${config.offsetY}px, 0) scale(${config.scale})`,
           transformOrigin: 'center',
           transition: 'none',
+          animation: 'none',
+          visibility: ready ? 'visible' : 'hidden',
         }}
       />
     </span>

@@ -268,10 +268,14 @@ body:has(.sandy-auth-canvas) {
 
 /* Pre-rendered lossless sand/film grain PNG */
 .grain-texture {
-  background-image: var(--clipthat-grain-image, url('/assets/grain-tile.png'));
+  background-image: none;
   background-repeat: repeat;
   background-size: var(--clipthat-grain-size, 256px 256px);
   background-position: var(--clipthat-grain-position, 0 0);
+}
+
+html[data-branding-ready='true'] .grain-texture {
+  background-image: var(--clipthat-grain-image, url('/assets/grain-tile.png'));
 }
 
 /* Gentle non-rotating desktop stagger for Why Choose Us cards */

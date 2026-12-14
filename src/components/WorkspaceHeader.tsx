@@ -16,7 +16,7 @@ interface WorkspaceHeaderProps {
 
 export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHeaderProps) {
   const { user } = useAuth();
-  const navbarVisible = useNavbarScrollVisibility({ forceVisible: menuOpen });
+  const navbarVisible = useNavbarScrollVisibility({ forceVisible: true });
 
   return (
     <header
@@ -38,7 +38,7 @@ export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHea
               }}
               aria-expanded={menuOpen}
               aria-label={menuOpen ? 'Close workspace menu' : 'Open workspace menu'}
-              className="h-12 w-12 -ml-1 rounded-xl border border-white/35 bg-white/88 hover:bg-white text-[#141A12] flex items-center justify-center shadow-sm transition-colors shrink-0 cursor-pointer"
+              className="relative z-50 h-16 w-16 -ml-4 rounded-none border-0 bg-transparent hover:bg-white/10 text-[#141A12] flex items-center justify-center transition-colors shrink-0 cursor-pointer"
             >
               <Menu className="w-4 h-4" />
             </button>

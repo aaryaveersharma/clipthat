@@ -7,6 +7,7 @@ export type { BrandLogoConfig, LogoPlacement } from '@/src/shared/brand-logo';
 interface BrandLogoContextValue {
   configs: Partial<Record<LogoPlacement, BrandLogoConfig>>;
   getConfig: (placement: LogoPlacement) => BrandLogoConfig;
+  ready: boolean;
 }
 
 const BrandLogoContext = createContext<BrandLogoContextValue | null>(null);
@@ -21,25 +22,7 @@ const DEFAULT_CONFIG: BrandLogoConfig = {
 
 export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
   const [configs, setConfigs] = useState<Partial<Record<LogoPlacement, BrandLogoConfig>>>({});
-
-  const refreshConfigs = useCallback(async () => {
-    const response = await fetch('/api/branding/logos', { cache: 'no-store' });
-    if (!response.ok) throw new Error('Logo configuration could not be loaded.');
-    const data = (await response.json()) as {
-      configs?: Partial<Record<LogoPlacement, BrandLogoConfig>>;
-    };
-    setConfigs((current) => {
-      const merged = { ...current };
-      for (const [rawPlacement, config] of Object.entries(data.configs || {})) {
-        const placement = rawPlacement as LogoPlacement;
-        const existing = merged[placement];
-        if (config && (!existing || config.version >= existing.version)) {
-          merged[placement] = config;
-        }
-      }
-      return merged;
-    });
-  }, []);
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -53,7 +36,12 @@ export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
       .then((data) => {
         if (active) setConfigs(data.configs || {});
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        console.error('[Brand Logo Config] Unable to load configuration:', error);
+      })
+      .finally(() => {
+        if (active) setReady(true);
+      });
 
     return () => {
       active = false;
@@ -61,16 +49,7 @@ export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const refresh = () => void refreshConfigs().catch(() => undefined);
-    const interval = window.setInterval(refresh, 15000);
-    window.addEventListener('focus', refresh);
-    return () => {
-      window.clearInterval(interval);
-      window.removeEventListener('focus', refresh);
-    };
-  }, [refreshConfigs]);
-
-  useEffect(() => {
+    if (!ready) return;
     const grain = { ...DEFAULT_CONFIG, ...configs.grain_tile };
     const imageUrl = grain.imageUrl
       ? `url("${grain.imageUrl.replace(/["\\\n\r]/g, '')}")`
@@ -84,13 +63,14 @@ export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
       '--clipthat-grain-position',
       `${grain.offsetX}px ${grain.offsetY}px`
     );
-  }, [configs.grain_tile]);
+    document.documentElement.dataset.brandingReady = 'true';
+  }, [configs.grain_tile, ready]);
 
   const getConfig = useCallback(
     (placement: LogoPlacement) => ({ ...DEFAULT_CONFIG, ...configs[placement] }),
     [configs]
   );
-  const value = useMemo(() => ({ configs, getConfig }), [configs, getConfig]);
+  const value = useMemo(() => ({ configs, getConfig, ready }), [configs, getConfig, ready]);
 
   return <BrandLogoContext.Provider value={value}>{children}</BrandLogoContext.Provider>;
 }
