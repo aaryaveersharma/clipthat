@@ -860,6 +860,36 @@ GRANT EXECUTE ON FUNCTION public.admin_adjust_tokens_atomic(uuid, uuid, bigint, 
 GRANT EXECUTE ON FUNCTION public.redeem_voucher_atomic(uuid, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.claim_referral_atomic(uuid, text) TO service_role;
 
+-- 13. Explicit Schema, Table, Sequence & Default Privilege Grants
+-- Fixes `permission denied for table ...` (42501) for service_role and authenticated clients
+GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA extensions TO postgres, anon, authenticated, service_role;
+
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, anon, authenticated;
+
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO postgres, service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO postgres, service_role;
+
+GRANT SELECT ON
+  public.profiles,
+  public.token_ledger,
+  public.payment_transactions,
+  public.voucher_redemptions,
+  public.generation_jobs,
+  public.referrals,
+  public.referral_rewards,
+  public.clipper_hub_waitlist
+TO authenticated;
+
+GRANT UPDATE (name, default_shorts, subtitle_settings, last_active_at) ON public.profiles TO authenticated;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT ALL PRIVILEGES ON TABLES TO postgres, service_role;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT ALL PRIVILEGES ON SEQUENCES TO postgres, service_role;
+
+
 -- ============================================================================
 -- VERIFIED ACCOUNT TEST_CREDIT PROCEDURE FOR 'legend1599' (Run ONLY if account exists!)
 -- Notice: Never creates an account automatically; idempotent via idempotency_key.
