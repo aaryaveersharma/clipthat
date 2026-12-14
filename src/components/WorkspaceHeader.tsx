@@ -38,9 +38,13 @@ export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHea
               }}
               aria-expanded={menuOpen}
               aria-label={menuOpen ? 'Close workspace menu' : 'Open workspace menu'}
-              className="relative z-50 h-16 w-16 -ml-4 rounded-none border-0 bg-transparent hover:bg-white/10 text-[#141A12] flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              className="group relative z-50 h-16 w-16 -ml-4 -mr-4 flex shrink-0 cursor-pointer items-center justify-center text-[#141A12]"
             >
-              <Menu className="w-4 h-4" />
+              <span
+                aria-hidden="true"
+                className="absolute h-12 w-12 rounded-xl border border-white/35 bg-white/88 shadow-sm transition-colors group-hover:bg-white"
+              />
+              <Menu className="relative z-10 h-4 w-4" />
             </button>
           )}
 
