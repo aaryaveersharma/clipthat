@@ -9,7 +9,9 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
+  Film,
   Link2,
+  Loader2,
   Menu,
   Plus,
   Sparkles,
@@ -18,10 +20,16 @@ import {
   X,
 } from 'lucide-react';
 import { savePendingUrl, useAuth } from '@/src/components/AuthProvider';
-import { UserAvatar } from '@/src/components/UserAvatar';
 import { WhyChooseUsWheel } from '@/src/components/WhyChooseUsWheel';
 import { BrandCollageSection } from '@/src/components/BrandCollageSection';
 import { RevealFooter } from '@/src/components/RevealFooter';
+import { useNavbarScrollVisibility } from '@/src/hooks/useNavbarScrollVisibility';
+import {
+  formatVideoDuration,
+  validateSelectedVideoFile,
+  type ValidatedClientVideo,
+} from '@/src/lib/client-video-validation';
+import { setPendingVideoUpload } from '@/src/lib/pending-upload-store';
 
 interface ExplanatorySlide {
   id: string;
@@ -56,10 +64,13 @@ const HERO_SLIDES: ExplanatorySlide[] = [
 
 export default function ClipThatHomePage() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const navbarVisible = useNavbarScrollVisibility({ forceVisible: menuOpen });
   const [youtubeUrl, setYoutubeUrl] = useState('');
+  const [selectedVideo, setSelectedVideo] = useState<ValidatedClientVideo | null>(null);
+  const [validatingVideo, setValidatingVideo] = useState(false);
   const [errorPopup, setErrorPopup] = useState<string | null>(null);
 
   const [activeSlide, setActiveSlide] = useState(0);
@@ -68,6 +79,7 @@ export default function ClipThatHomePage() {
   const [isMuted, setIsMuted] = useState(true);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -94,9 +106,21 @@ export default function ClipThatHomePage() {
 
   const handleHeroSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (validatingVideo) return;
+
+    if (selectedVideo) {
+      setPendingVideoUpload(selectedVideo);
+      if (user) {
+        router.push('/dashboard?source=upload');
+      } else {
+        router.push('/auth?next=/dashboard&source=upload');
+      }
+      return;
+    }
+
     const trimmed = youtubeUrl.trim();
     if (!trimmed) {
-      setErrorPopup('Paste a valid YouTube link first.');
+      setErrorPopup('Paste a valid YouTube link or choose a video first.');
       return;
     }
 
@@ -125,19 +149,42 @@ export default function ClipThatHomePage() {
     router.push('/clipper-hub');
   };
 
-  const handlePlusClick = async () => {
-    if (navigator.clipboard?.readText) {
-      try {
-        const clipText = (await navigator.clipboard.readText()).trim();
-        if (clipText.includes('youtube.com') || clipText.includes('youtu.be')) {
-          setYoutubeUrl(clipText);
-          return;
-        }
-      } catch {
-        // Fallback to focusing input cleanly
-      }
+  const handlePlusClick = () => {
+    if (validatingVideo) return;
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+      fileInputRef.current.click();
     }
-    urlInputRef.current?.focus();
+  };
+
+  const handleVideoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorPopup(null);
+    setValidatingVideo(true);
+    try {
+      const validated = await validateSelectedVideoFile(file);
+      setSelectedVideo(validated);
+      setYoutubeUrl('');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to validate the selected video file.';
+      setSelectedVideo(null);
+      setPendingVideoUpload(null);
+      setErrorPopup(msg);
+    } finally {
+      setValidatingVideo(false);
+    }
+  };
+
+  const handleClearSelectedVideo = () => {
+    setSelectedVideo(null);
+    setPendingVideoUpload(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
   };
 
   const scrollToSection = useCallback((sectionId?: string) => {
@@ -150,6 +197,7 @@ export default function ClipThatHomePage() {
   }, []);
 
   const currentSlide = HERO_SLIDES[activeSlide];
+  const canSubmitHero = Boolean(selectedVideo || youtubeUrl.trim()) && !validatingVideo;
 
   return (
     <div className="relative bg-[#3378E6] overflow-x-clip">
@@ -161,8 +209,14 @@ export default function ClipThatHomePage() {
           <div className="grain-texture absolute inset-0 opacity-32" />
         </div>
 
-        {/* Slim White Glass Navbar — Top credit counter removed; Menu dropdown positioned absolutely to overlay without shifting layout */}
-        <header className="sticky top-3.5 z-40 px-4">
+        {/* Slim White Glass Navbar — Auto-hides on scroll down, reappears on scroll up; empty auth slot when signed in */}
+        <header
+          className={`sticky top-3.5 z-40 px-4 transition-[transform,opacity] duration-200 ease-out will-change-transform ${
+            navbarVisible
+              ? 'translate-y-0 opacity-100'
+              : '-translate-y-[calc(100%+1.5rem)] opacity-0 pointer-events-none'
+          }`}
+        >
           <div className="relative mx-auto max-w-[820px]">
             <nav
               aria-label="Primary Navigation"
@@ -177,20 +231,14 @@ export default function ClipThatHomePage() {
                 <img
                   src="/assets/clipthat-logo.png"
                   alt="ClipThat"
+                  width={2172}
+                  height={724}
                   className="h-6 sm:h-7 w-auto object-contain block"
                 />
               </button>
 
               <div className="flex items-center gap-2 shrink-0">
-                {user ? (
-                  <Link
-                    href="/dashboard"
-                    className="inline-flex items-center gap-2 rounded-full bg-[#141A12] text-white pl-1.5 pr-3 py-1 text-xs font-medium hover:bg-[#232b20] transition-colors whitespace-nowrap"
-                  >
-                    <UserAvatar user={user} size="sm" tone="dark" />
-                    <span>Dashboard</span>
-                  </Link>
-                ) : (
+                {!authLoading && !user && (
                   <Link
                     href="/auth"
                     className="h-8 inline-flex items-center rounded-full bg-[#141A12] text-white px-3.5 text-xs font-medium hover:bg-[#273023] transition-colors whitespace-nowrap"
@@ -307,21 +355,52 @@ export default function ClipThatHomePage() {
               Automatically find interesting moments, generate vertical short clips, and add synchronized captions effortlessly.
             </p>
 
-            {/* Preserved YouTube URL Composer — Redirects via Auth to Dashboard with Link Pre-Populated */}
+            {/* Preserved YouTube URL + Direct Video Upload Composer */}
             <form
               onSubmit={handleHeroSubmit}
               className="mt-8 w-full max-w-[680px] rounded-[26px] bg-[#151814]/94 border border-white/15 focus-within:border-white/35 shadow-[0_20px_56px_rgba(18,26,16,0.26)] transition-colors text-white"
             >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/*"
+                onChange={handleVideoFileSelect}
+                className="hidden"
+                aria-hidden="true"
+              />
+
               <div className="px-4 sm:px-5 pt-4 pb-2 flex items-center gap-2">
-                <input
-                  ref={urlInputRef}
-                  type="url"
-                  value={youtubeUrl}
-                  onChange={(e) => setYoutubeUrl(e.target.value)}
-                  placeholder="Paste a YouTube link"
-                  aria-label="Paste a YouTube link"
-                  className="w-full bg-transparent text-base sm:text-[17px] text-white placeholder:text-white/45 focus:outline-none py-1.5"
-                />
+                {selectedVideo ? (
+                  <div className="w-full flex items-center justify-between gap-3 py-1.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Film className="w-4 h-4 text-[#8AB4FF] shrink-0" aria-hidden="true" />
+                      <span className="text-sm sm:text-base font-medium text-white truncate">
+                        {selectedVideo.file.name}
+                      </span>
+                      <span className="text-xs font-mono text-white/65 shrink-0 tabular-nums">
+                        ({formatVideoDuration(selectedVideo.durationSec)})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleClearSelectedVideo}
+                      aria-label="Remove selected video"
+                      className="h-7 w-7 rounded-full hover:bg-white/12 flex items-center justify-center text-white/75 hover:text-white transition-colors shrink-0 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <input
+                    ref={urlInputRef}
+                    type="url"
+                    value={youtubeUrl}
+                    onChange={(e) => setYoutubeUrl(e.target.value)}
+                    placeholder="Paste a YouTube link or upload a video"
+                    aria-label="Paste a YouTube link or upload a video"
+                    className="w-full bg-transparent text-base sm:text-[17px] text-white placeholder:text-white/45 focus:outline-none py-1.5"
+                  />
+                )}
               </div>
 
               <div className="px-3.5 sm:px-4 pb-3.5 pt-2 flex items-center justify-between gap-2 sm:gap-3">
@@ -329,23 +408,37 @@ export default function ClipThatHomePage() {
                   <button
                     type="button"
                     onClick={handlePlusClick}
-                    title="Paste link from clipboard"
-                    aria-label="Paste YouTube link"
-                    className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 flex items-center justify-center text-white/90 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                    disabled={validatingVideo}
+                    title="Upload a video from your device (max 30 min)"
+                    aria-label="Upload a video from your device"
+                    className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 flex items-center justify-center text-white/90 transition-colors shrink-0 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                   >
-                    <Plus className="w-4 h-4" />
+                    {validatingVideo ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Plus className="w-4 h-4" />
+                    )}
                   </button>
 
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-white/75 whitespace-nowrap">
-                    <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>YouTube URL</span>
+                    {selectedVideo ? (
+                      <>
+                        <Film className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Video Ready · Max 30 min</span>
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>YouTube URL or Video</span>
+                      </>
+                    )}
                   </span>
                 </div>
 
                 <button
                   type="submit"
-                  disabled={!youtubeUrl.trim()}
-                  aria-label="Continue with YouTube link"
+                  disabled={!canSubmitHero}
+                  aria-label="Continue to create Shorts"
                   className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white text-black hover:bg-neutral-200 disabled:bg-white/15 disabled:text-white/40 transition-colors flex items-center justify-center shrink-0 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 >
                   <ArrowUp className="w-4 h-4 stroke-[2.2]" />
@@ -495,7 +588,7 @@ export default function ClipThatHomePage() {
                 <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
                 <div>
                   <h3 className="font-display text-lg font-medium text-red-300">
-                    Check your YouTube URL
+                    Unable to continue
                   </h3>
                   <p className="mt-2 text-sm text-white/80 leading-relaxed">{errorPopup}</p>
                 </div>

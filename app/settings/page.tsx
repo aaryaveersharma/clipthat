@@ -204,21 +204,19 @@ export default function SettingsPage() {
           )}
         </section>
 
-        {/* Editable Defaults Form (Subject Tracking toggle removed — permanently enabled) */}
+        {/* Editable Defaults Form (No enclosing decorative card/box) */}
         <form
           onSubmit={handleSave}
-          className="rounded-[24px] border border-black/[0.08] bg-white p-6 shadow-[0_12px_36px_rgba(16,32,68,0.06)] space-y-6"
+          className="pt-2 space-y-6"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-black/[0.07] pb-4">
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 text-[#2B74E4]" />
-              <h2 className="font-display text-base font-semibold text-[#141A12]">
-                Profile &amp; Default Generation Preferences
-              </h2>
-            </div>
-            <span className="text-[11px] text-[#141A12]/55">
-              Subject tracking &amp; burned captions stay active automatically
-            </span>
+          <div className="flex items-center gap-3 border-b border-black/[0.08] pb-4">
+            <SlidersHorizontal
+              className="w-5 h-5 sm:w-[22px] sm:h-[22px] text-[#2B74E4] shrink-0"
+              aria-hidden="true"
+            />
+            <h2 className="font-display text-lg sm:text-xl font-semibold text-[#141A12] leading-snug text-balance">
+              Profile &amp; Default Generation Preferences
+            </h2>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -231,7 +229,7 @@ export default function SettingsPage() {
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="h-11 w-full rounded-xl border border-black/14 bg-[#F7F9FC] px-3.5 text-sm text-[#141A12] focus:outline-none focus:border-[#2B74E4]"
+                className="h-11 w-full rounded-xl border border-black/14 bg-white px-3.5 text-sm text-[#141A12] focus:outline-none focus:border-[#2B74E4]"
               />
             </div>
 
@@ -248,7 +246,7 @@ export default function SettingsPage() {
                     className={`h-11 rounded-xl border text-sm font-semibold tabular-nums transition-colors cursor-pointer ${
                       defaultShorts === n
                         ? 'border-[#141A12] bg-[#141A12] text-white'
-                        : 'border-black/12 bg-[#F7F9FC] text-[#141A12]/75 hover:border-black/30'
+                        : 'border-black/14 bg-white text-[#141A12]/75 hover:border-black/30'
                     }`}
                   >
                     {n}
@@ -272,7 +270,7 @@ export default function SettingsPage() {
                 onChange={(e) =>
                   setSubtitleSettings((prev) => ({ ...prev, fontFamily: e.target.value }))
                 }
-                className="h-11 w-full rounded-xl border border-black/14 bg-[#F7F9FC] px-3.5 text-sm text-[#141A12] focus:outline-none focus:border-[#2B74E4]"
+                className="h-11 w-full rounded-xl border border-black/14 bg-white px-3.5 text-sm text-[#141A12] focus:outline-none focus:border-[#2B74E4]"
               >
                 {VERIFIED_SUBTITLE_FONTS.map((f) => (
                   <option key={f.id} value={f.id}>
@@ -327,7 +325,7 @@ export default function SettingsPage() {
                   className={`h-11 rounded-xl border text-xs font-medium capitalize transition-colors cursor-pointer ${
                     subtitleSettings.position === pos
                       ? 'border-[#141A12] bg-[#141A12] text-white'
-                      : 'border-black/12 bg-[#F7F9FC] text-[#141A12]/75 hover:border-black/30'
+                      : 'border-black/14 bg-white text-[#141A12]/75 hover:border-black/30'
                   }`}
                 >
                   {pos}
@@ -359,9 +357,9 @@ export default function SettingsPage() {
           </div>
         </form>
 
-        {/* Token Ledger */}
-        <section className="rounded-[24px] border border-black/[0.08] bg-white p-6 shadow-[0_12px_36px_rgba(16,32,68,0.06)] space-y-4">
-          <h2 className="font-display text-base font-semibold text-[#141A12]">
+        {/* Token Ledger (No enclosing decorative card/box) */}
+        <section className="pt-6 border-t border-black/[0.08] space-y-4">
+          <h2 className="font-display text-lg font-semibold text-[#141A12]">
             Token Ledger History
           </h2>
 

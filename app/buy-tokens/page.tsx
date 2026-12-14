@@ -65,7 +65,7 @@ export default function BuyTokensPage() {
           </p>
         </div>
 
-        <div className="rounded-[28px] bg-white border border-black/[0.08] p-6 sm:p-9 text-[#141A12] shadow-[0_24px_70px_rgba(16,36,78,0.12)]">
+        <div className="rounded-[4px] bg-white border border-black/[0.1] p-6 sm:p-9 text-[#141A12] shadow-[0_24px_70px_rgba(16,36,78,0.12)]">
           {user && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-black/[0.07] text-xs">
               <span className="text-[#141A12]/65">Current Account Balance</span>

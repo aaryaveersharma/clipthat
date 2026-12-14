@@ -5,9 +5,9 @@ import Link from 'next/link';
 import {
   AlertCircle,
   CheckCircle2,
+  Clock,
   Loader2,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { useAuth } from '@/src/components/AuthProvider';
 import { ConnectedNumberedSteps } from '@/src/components/ConnectedNumberedSteps';
@@ -300,7 +300,7 @@ export default function ClipperHubPage() {
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
                       <>
-                        <Sparkles className="w-4 h-4" />
+                        <Clock className="w-4 h-4" aria-hidden="true" />
                         <span>Join Waitlist</span>
                       </>
                     )}

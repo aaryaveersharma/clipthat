@@ -29,8 +29,8 @@ export function WorkspaceShell({
         onClick={() => {
           if (drawerOpen) setDrawerOpen(false);
         }}
-        className={`relative z-10 min-h-screen flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform ${
-          drawerOpen ? 'translate-x-[272px]' : 'translate-x-0'
+        className={`relative z-10 min-h-screen flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          drawerOpen ? 'translate-x-[272px] will-change-transform' : ''
         }`}
       >
         {showHeader && (

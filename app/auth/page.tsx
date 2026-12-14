@@ -55,23 +55,23 @@ function AuthPageContent() {
   }, [loading, user, safeNext, preservedUrl, router]);
 
   return (
-    <div className="sandy-blue-white-canvas relative min-h-screen text-[#141A12] flex flex-col justify-between px-4 sm:px-6 py-7 overflow-x-clip">
+    <div className="sandy-auth-canvas relative h-dvh w-full overflow-hidden text-[#141A12] flex flex-col px-5 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.875rem,env(safe-area-inset-bottom))]">
       <div
         aria-hidden="true"
-        className="grain-texture pointer-events-none fixed inset-x-0 top-0 h-[560px] opacity-28 z-0"
+        className="grain-texture pointer-events-none fixed inset-x-0 top-0 h-[360px] opacity-25 z-0"
       />
 
-      <div className="relative z-10 mx-auto w-full max-w-[1120px] flex items-center justify-between">
+      <div className="relative z-10 shrink-0 mx-auto w-full max-w-[400px] sm:max-w-[1120px] flex items-center">
         <Link
           href="/"
-          className="inline-flex items-center gap-2 rounded-full bg-white/85 hover:bg-white px-4 py-2 text-xs font-medium text-[#141A12] shadow-sm transition-colors min-h-[40px]"
+          className="inline-flex items-center gap-1.5 py-1 text-xs sm:text-sm font-medium text-white hover:text-white/85 transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Back to ClipThat</span>
         </Link>
       </div>
 
-      <main className="relative z-10 mx-auto w-full flex flex-col items-center justify-center py-6 sm:py-10">
+      <main className="relative z-10 flex-1 min-h-0 w-full flex flex-col items-center justify-center pt-2 sm:pt-4">
         <AuthFormCard
           nextPath={safeNext}
           preservedUrl={preservedUrl}
@@ -80,10 +80,6 @@ function AuthPageContent() {
           initialError={errorMsg}
         />
       </main>
-
-      <footer className="relative z-10 mx-auto w-full max-w-[1120px] text-center text-xs text-[#141A12]/55">
-        ClipThat · Automated Vertical Shorts &amp; Caption Studio
-      </footer>
     </div>
   );
 }
@@ -92,7 +88,7 @@ export default function AuthPage() {
   return (
     <Suspense
       fallback={
-        <div className="sandy-blue-white-canvas min-h-screen flex items-center justify-center text-sm text-[#141A12]">
+        <div className="sandy-auth-canvas h-dvh w-full overflow-hidden flex items-center justify-center text-sm text-[#141A12]">
           Loading authentication...
         </div>
       }

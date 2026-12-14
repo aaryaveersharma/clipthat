@@ -10,11 +10,11 @@ import {
   ArrowUp,
   Check,
   Coins,
-  Focus,
+  Film,
   Link2,
   Loader2,
   Plus,
-  Sparkles,
+  X,
   Youtube,
 } from 'lucide-react';
 import {
@@ -34,6 +34,16 @@ import {
 import { ConnectedNumberedSteps } from '@/src/components/ConnectedNumberedSteps';
 import { CurvedSplitDivider } from '@/src/components/CurvedSplitDivider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import {
+  formatVideoDuration,
+  MAX_DIRECT_UPLOAD_DURATION_SEC,
+  validateSelectedVideoFile,
+  type ValidatedClientVideo,
+} from '@/src/lib/client-video-validation';
+import {
+  consumePendingVideoUpload,
+  setPendingVideoUpload,
+} from '@/src/lib/pending-upload-store';
 import type { SubtitleCustomization } from '@/src/shared/types';
 
 interface YoutubePreviewData {
@@ -73,6 +83,10 @@ function DashboardContent() {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [thumbBroken, setThumbBroken] = useState(false);
 
+  const [selectedVideo, setSelectedVideo] = useState<ValidatedClientVideo | null>(null);
+  const [validatingVideo, setValidatingVideo] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [insufficientModal, setInsufficientModal] = useState<{
@@ -81,9 +95,11 @@ function DashboardContent() {
   } | null>(null);
 
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const customizationRef = useRef<HTMLDivElement | null>(null);
   const lastAutoScrolledVideoRef = useRef<string | null>(null);
   const hydratedPrefsRef = useRef(false);
+  const consumedPendingUploadRef = useRef(false);
 
   // Restore preserved URL from query parameter or session storage
   useEffect(() => {
@@ -115,6 +131,22 @@ function DashboardContent() {
         setSubtitleSettings({
           ...user.preferences.subtitleSettings,
           subjectTracking: true,
+        });
+      }
+    }
+
+    if (user && !consumedPendingUploadRef.current) {
+      consumedPendingUploadRef.current = true;
+      const pendingUpload = consumePendingVideoUpload();
+      if (pendingUpload) {
+        setSelectedVideo(pendingUpload);
+        setYoutubeUrl('');
+        clearPendingUrl();
+        window.requestAnimationFrame(() => {
+          customizationRef.current?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'start',
+          });
         });
       }
     }
@@ -184,6 +216,10 @@ function DashboardContent() {
 
   const handleUrlChange = (val: string) => {
     setErrorMsg(null);
+    if (val.trim()) {
+      setSelectedVideo(null);
+      setPendingVideoUpload(null);
+    }
     setYoutubeUrl(val);
     if (val.trim()) {
       savePendingUrl(val);
@@ -192,20 +228,55 @@ function DashboardContent() {
     }
   };
 
-  const handlePlusPaste = async () => {
+  const handlePlusUploadClick = () => {
+    if (isSubmitting || validatingVideo) return;
     setErrorMsg(null);
-    if (navigator.clipboard?.readText) {
-      try {
-        const text = (await navigator.clipboard.readText()).trim();
-        if (text) {
-          handleUrlChange(text);
-          return;
-        }
-      } catch {
-        // Clipboard permission unavailable; fall back to input focus
-      }
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+      fileInputRef.current.click();
     }
-    urlInputRef.current?.focus();
+  };
+
+  const handleVideoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg(null);
+    setValidatingVideo(true);
+    try {
+      const validated = await validateSelectedVideoFile(file);
+      setSelectedVideo(validated);
+      setPendingVideoUpload(null);
+      setYoutubeUrl('');
+      clearPendingUrl();
+      setPreviewData(null);
+      setPreviewError(null);
+      window.requestAnimationFrame(() => {
+        customizationRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to validate the selected video file.';
+      setSelectedVideo(null);
+      setPendingVideoUpload(null);
+      setErrorMsg(msg);
+    } finally {
+      setValidatingVideo(false);
+    }
+  };
+
+  const handleClearSelectedVideo = () => {
+    if (isSubmitting) return;
+    setSelectedVideo(null);
+    setPendingVideoUpload(null);
+    setUploadProgress(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
   };
 
   const updateSub = useCallback(
@@ -228,14 +299,76 @@ function DashboardContent() {
     void updatePreferences({ defaultShorts: count });
   };
 
+  const uploadVideoWithProgress = (
+    video: ValidatedClientVideo,
+    shortsCount: number,
+    subs: SubtitleCustomization
+  ): Promise<{
+    status: number;
+    data: {
+      job_id?: string;
+      code?: string;
+      required_tokens?: number;
+      available_tokens?: number;
+      detail?: string;
+    };
+  }> => {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const formData = new FormData();
+      formData.append('file', video.file, video.file.name);
+      formData.append('requested_shorts', String(shortsCount));
+      formData.append('client_duration_sec', String(video.durationSec));
+      formData.append(
+        'subtitle_settings',
+        JSON.stringify({ ...subs, subjectTracking: true })
+      );
+
+      xhr.open('POST', '/api/jobs/upload');
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          setUploadProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        setUploadProgress(100);
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}') as {
+            job_id?: string;
+            code?: string;
+            required_tokens?: number;
+            available_tokens?: number;
+            detail?: string;
+          };
+          resolve({ status: xhr.status, data: parsed });
+        } catch {
+          resolve({
+            status: xhr.status,
+            data: { detail: 'Unexpected server response during video upload.' },
+          });
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error during video upload.'));
+      xhr.onabort = () => reject(new Error('Video upload was cancelled.'));
+      xhr.send(formData);
+    });
+  };
+
   const handleGenerate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (isSubmitting || !user) return;
+    if (isSubmitting || validatingVideo || !user) return;
     setErrorMsg(null);
 
     const trimmed = youtubeUrl.trim();
-    if (!trimmed || !isCandidateYoutubeUrl(trimmed)) {
-      setErrorMsg('Paste a valid YouTube video URL first.');
+    if (!selectedVideo && (!trimmed || !isCandidateYoutubeUrl(trimmed))) {
+      setErrorMsg('Paste a valid YouTube video URL or upload a video first.');
+      return;
+    }
+
+    if (selectedVideo && selectedVideo.durationSec > MAX_DIRECT_UPLOAD_DURATION_SEC) {
+      setErrorMsg(
+        `Video duration (${formatVideoDuration(selectedVideo.durationSec)}) exceeds the 30-minute maximum limit.`
+      );
       return;
     }
 
@@ -250,6 +383,37 @@ function DashboardContent() {
 
     setIsSubmitting(true);
     try {
+      if (selectedVideo) {
+        setUploadProgress(0);
+        const { status, data } = await uploadVideoWithProgress(
+          selectedVideo,
+          requestedShorts,
+          subtitleSettings
+        );
+
+        if (status === 402 || data.code === 'INSUFFICIENT_TOKENS') {
+          setInsufficientModal({
+            required: data.required_tokens ?? Number((requiredMilli / 1000).toFixed(2)),
+            available: data.available_tokens ?? Number((user.totalMillitokens / 1000).toFixed(2)),
+          });
+          return;
+        }
+
+        if (status < 200 || status >= 300 || !data.job_id) {
+          setErrorMsg(
+            data.detail || 'Unable to process uploaded video. Please verify your file and try again.'
+          );
+          return;
+        }
+
+        setSelectedVideo(null);
+        setPendingVideoUpload(null);
+        clearPendingUrl();
+        await refreshUser();
+        router.push(`/generate/${data.job_id}`);
+        return;
+      }
+
       const res = await fetch('/api/jobs/youtube', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -288,10 +452,13 @@ function DashboardContent() {
       clearPendingUrl();
       await refreshUser();
       router.push(`/generate/${data.job_id}`);
-    } catch {
-      setErrorMsg('Network error reaching ClipThat pipeline server.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Network error reaching ClipThat pipeline server.'
+      );
     } finally {
       setIsSubmitting(false);
+      setUploadProgress(null);
     }
   };
 
@@ -329,45 +496,95 @@ function DashboardContent() {
             Turn your next YouTube video into frame-perfect Shorts
           </p>
 
-          {/* YouTube URL Composer — Visually matches Landing Page Composer Exactly */}
+          {/* YouTube URL & Video Upload Composer — Visually matches Landing Page Composer Exactly */}
           <form
             onSubmit={handleGenerate}
             className="mt-8 w-full max-w-[680px] text-left rounded-[26px] bg-[#151814]/94 border border-white/15 focus-within:border-white/35 shadow-[0_20px_56px_rgba(12,24,60,0.28)] transition-colors text-white"
           >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="video/*"
+              onChange={handleVideoFileSelect}
+              className="hidden"
+              aria-hidden="true"
+            />
+
             <div className="px-4 sm:px-5 pt-4 pb-2 flex items-center gap-2">
-              <input
-                ref={urlInputRef}
-                id="dashboard-youtube-input"
-                type="url"
-                value={youtubeUrl}
-                onChange={(e) => handleUrlChange(e.target.value)}
-                placeholder="Paste a YouTube link"
-                aria-label="Paste a YouTube link"
-                className="w-full bg-transparent text-base sm:text-[17px] text-white placeholder:text-white/45 focus:outline-none py-1.5"
-              />
+              {selectedVideo ? (
+                <div className="w-full flex items-center justify-between gap-3 py-1.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Film className="w-4 h-4 text-[#8AB4FF] shrink-0" aria-hidden="true" />
+                    <span className="text-sm sm:text-base font-medium text-white truncate">
+                      {selectedVideo.file.name}
+                    </span>
+                    <span className="text-xs font-mono text-white/65 shrink-0 tabular-nums">
+                      ({formatVideoDuration(selectedVideo.durationSec)})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearSelectedVideo}
+                    disabled={isSubmitting}
+                    aria-label="Remove selected video"
+                    className="h-7 w-7 rounded-full hover:bg-white/12 flex items-center justify-center text-white/75 hover:text-white transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <input
+                  ref={urlInputRef}
+                  id="dashboard-youtube-input"
+                  type="url"
+                  value={youtubeUrl}
+                  onChange={(e) => handleUrlChange(e.target.value)}
+                  placeholder="Paste a YouTube link or upload a video"
+                  aria-label="Paste a YouTube link or upload a video"
+                  className="w-full bg-transparent text-base sm:text-[17px] text-white placeholder:text-white/45 focus:outline-none py-1.5"
+                />
+              )}
             </div>
 
             <div className="px-3.5 sm:px-4 pb-3.5 pt-2 flex items-center justify-between gap-2 sm:gap-3">
               <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
-                  onClick={handlePlusPaste}
-                  title="Paste link from clipboard"
-                  aria-label="Paste YouTube link"
-                  className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 flex items-center justify-center text-white/90 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                  onClick={handlePlusUploadClick}
+                  disabled={isSubmitting || validatingVideo}
+                  title="Upload a video from your device (max 30 min)"
+                  aria-label="Upload a video from your device"
+                  className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 flex items-center justify-center text-white/90 transition-colors shrink-0 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                 >
-                  <Plus className="w-4 h-4" />
+                  {validatingVideo ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Plus className="w-4 h-4" />
+                  )}
                 </button>
 
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-white/75 whitespace-nowrap">
-                  <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>YouTube URL</span>
+                  {uploadProgress !== null ? (
+                    <span className="font-mono tabular-nums">
+                      Uploading video {uploadProgress}%...
+                    </span>
+                  ) : selectedVideo ? (
+                    <>
+                      <Film className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Video Ready · Max 30 min</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>YouTube URL or Video</span>
+                    </>
+                  )}
                 </span>
               </div>
 
               <button
                 type="submit"
-                disabled={!hasUrl || isSubmitting}
+                disabled={(!hasUrl && !selectedVideo) || isSubmitting || validatingVideo}
                 aria-label="Generate Shorts"
                 className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white text-black hover:bg-neutral-200 disabled:bg-white/15 disabled:text-white/40 transition-colors flex items-center justify-center shrink-0 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
@@ -450,8 +667,50 @@ function DashboardContent() {
               </div>
             </div>
 
-            {/* Live YouTube Video Preview Card when URL is entered */}
-            {(previewLoading || previewData || previewError) && (
+            {/* Selected Video Upload Card or Live YouTube Video Preview Card */}
+            {selectedVideo ? (
+              <div className="rounded-[22px] border border-black/[0.09] bg-[#F7F9FC] p-4 sm:p-5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="h-11 w-11 rounded-xl bg-[#141A12] text-white flex items-center justify-center shrink-0">
+                      <Film className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-[#2B74E4]">Uploaded Video Verified</p>
+                      <h3 className="font-display text-base font-semibold text-[#141A12] truncate">
+                        {selectedVideo.file.name}
+                      </h3>
+                      <p className="text-xs text-[#141A12]/65 font-mono tabular-nums">
+                        Duration {formatVideoDuration(selectedVideo.durationSec)} · {selectedVideo.width}×{selectedVideo.height}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearSelectedVideo}
+                    disabled={isSubmitting}
+                    className="btn-clipthat-secondary text-xs self-start sm:self-auto"
+                  >
+                    Remove Video
+                  </button>
+                </div>
+
+                {uploadProgress !== null && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-mono text-[#141A12]/70 tabular-nums">
+                      <span>Uploading video to ClipThat pipeline...</span>
+                      <span>{uploadProgress}%</span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-black/10 overflow-hidden">
+                      <div
+                        className="h-full bg-[#141A12] transition-[width] duration-150"
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (previewLoading || previewData || previewError) ? (
               <div className="rounded-[22px] border border-black/[0.09] bg-[#F7F9FC] p-4 sm:p-5">
                 {previewLoading ? (
                   <div className="flex items-center gap-3 text-sm text-[#141A12]/70 py-2">
@@ -493,10 +752,11 @@ function DashboardContent() {
                   </div>
                 ) : null}
               </div>
-            )}
+            ) : null}
 
-            {/* 4-Step Connected Numbered Customization System */}
+            {/* 4-Step Connected Numbered Customization System (Scroll-animated connecting lines only) */}
             <ConnectedNumberedSteps
+              animateLinesOnScroll={true}
               steps={[
                 {
                   number: 1,
@@ -790,62 +1050,57 @@ function DashboardContent() {
                   description:
                     '9:16 subject tracking and burned captions remain permanently active across every generated Short.',
                   content: (
-                    <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 text-sm font-medium text-[#141A12]">
-                          <Focus className="w-4 h-4 text-[#2B74E4] shrink-0" />
-                          <span>Dynamic 9:16 Subject Tracking &amp; Burned Captions Active</span>
-                        </div>
-                        <p className="text-xs text-[#141A12]/65">
-                          Outputs remain downloadable for 5 minutes after completion before temporary worker storage self-destructs.
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleGenerate()}
-                        disabled={isSubmitting || !hasUrl}
-                        className="btn-clipthat-black text-sm shrink-0"
-                      >
-                        {isSubmitting ? (
-                          <>
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                            <span>Starting...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Sparkles className="w-4 h-4" />
-                            <span>Generate Shorts</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerate()}
+                      disabled={
+                        isSubmitting || validatingVideo || (!hasUrl && !selectedVideo)
+                      }
+                      className="btn-clipthat-black text-sm shrink-0"
+                    >
+                      {isSubmitting ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>
+                            {uploadProgress !== null
+                              ? `Uploading (${uploadProgress}%)...`
+                              : 'Starting...'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-4 h-4" aria-hidden="true" />
+                          <span>Generate Shorts</span>
+                        </>
+                      )}
+                    </button>
                   ),
                 },
               ]}
             />
           </section>
 
-          {/* How ClipThat Works & Tips (Connected Numbered Design System) */}
+          {/* How ClipThat Works & Tips (Box-Free Connected Numbered Design System) */}
           <section
             id="how-it-works"
-            className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-8 pt-4 border-t border-black/[0.08]"
+            className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 pt-8 border-t border-black/[0.08]"
           >
-            <div className="lg:col-span-6 rounded-[24px] border border-black/[0.08] bg-[#F9FBFE] p-6 sm:p-7 space-y-5">
+            <div className="lg:col-span-6 space-y-5">
               <div>
                 <h2 className="font-display text-xl font-semibold text-[#141A12]">
                   How ClipThat Works
                 </h2>
                 <p className="mt-1 text-xs sm:text-sm text-[#141A12]/65">
-                  From source link to ready-to-post 1080×1920 vertical Shorts.
+                  From source link or video upload to ready-to-post 1080×1920 vertical Shorts.
                 </p>
               </div>
 
               <ConnectedNumberedSteps
+                animateStepsOnScroll={true}
                 steps={[
                   {
                     number: 1,
-                    title: 'Paste a public YouTube link',
+                    title: 'Paste a public YouTube link or upload a video',
                     description:
                       'Supports podcasts, interviews, commentary, and long-form videos up to 30 minutes.',
                     active: true,
@@ -866,7 +1121,7 @@ function DashboardContent() {
               />
             </div>
 
-            <div className="lg:col-span-6 rounded-[24px] border border-black/[0.08] bg-[#F9FBFE] p-6 sm:p-7 flex flex-col justify-between space-y-6">
+            <div className="lg:col-span-6 flex flex-col justify-between space-y-6">
               <div className="space-y-5">
                 <div>
                   <h2 className="font-display text-xl font-semibold text-[#141A12]">
@@ -901,12 +1156,12 @@ function DashboardContent() {
                 />
               </div>
 
-              <div className="pt-4 border-t border-black/[0.08] flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs text-[#141A12]/65 inline-flex items-center gap-1.5 tabular-nums">
-                  <Coins className="w-3.5 h-3.5 text-[#2B74E4]" />
+              <div className="pt-4 border-t border-black/[0.08] flex flex-col items-start gap-3">
+                <span className="text-sm font-medium text-[#141A12]/80 inline-flex items-center gap-1.5 tabular-nums">
+                  <Coins className="w-4 h-4 text-[#2B74E4]" />
                   <span>₹249 = 10 tokens · 50 Shorts</span>
                 </span>
-                <Link href="/buy-tokens" className="btn-clipthat-secondary text-xs">
+                <Link href="/buy-tokens" className="btn-clipthat-black text-xs sm:text-sm">
                   Buy Tokens
                 </Link>
               </div>

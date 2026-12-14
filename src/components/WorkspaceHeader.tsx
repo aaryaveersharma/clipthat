@@ -6,6 +6,7 @@ import { Coins, Menu } from 'lucide-react';
 import { formatTokenCount } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { UserAvatar } from '@/src/components/UserAvatar';
+import { useNavbarScrollVisibility } from '@/src/hooks/useNavbarScrollVisibility';
 
 interface WorkspaceHeaderProps {
   onToggleMenu?: () => void;
@@ -14,11 +15,18 @@ interface WorkspaceHeaderProps {
 
 export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHeaderProps) {
   const { user } = useAuth();
+  const navbarVisible = useNavbarScrollVisibility({ forceVisible: menuOpen });
 
   return (
-    <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 bg-white/14 backdrop-blur-md border-b border-white/25 text-white">
+    <header
+      className={`sticky top-0 z-30 h-16 px-4 sm:px-6 bg-white/14 backdrop-blur-md border-b border-white/25 text-white transition-[transform,opacity] duration-200 ease-out will-change-transform ${
+        navbarVisible
+          ? 'translate-y-0 opacity-100'
+          : '-translate-y-full opacity-0 pointer-events-none'
+      }`}
+    >
       <div className="mx-auto max-w-[1160px] h-full flex items-center justify-between gap-4">
-        {/* Top-left Menu Trigger & Official ClipThat PNG Logo */}
+        {/* Top-left Menu Trigger & Transparent ClipThat PNG Logo */}
         <div className="flex items-center gap-3 min-w-0">
           {onToggleMenu && (
             <button
@@ -34,14 +42,14 @@ export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHea
 
           <Link
             href={user ? '/dashboard' : '/'}
-            className="inline-flex items-center rounded-xl bg-white/92 hover:bg-white px-3 py-1.5 shadow-sm transition-colors shrink-0"
+            className="inline-flex items-center py-1 transition-opacity hover:opacity-90 shrink-0"
           >
             <img
               src="/assets/clipthat-logo.png"
               alt="ClipThat"
-              width={1274}
-              height={296}
-              className="h-5 sm:h-[22px] w-auto object-contain block"
+              width={2172}
+              height={724}
+              className="h-7 sm:h-8 w-auto object-contain block"
             />
           </Link>
         </div>

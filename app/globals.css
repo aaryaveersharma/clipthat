@@ -78,6 +78,31 @@ body {
     );
 }
 
+/* Fixed non-scrolling Auth canvas: crisp blue header edge transitioning swiftly to luminous sky-white so the card-free black logo & form read cleanly */
+.sandy-auth-canvas {
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(
+      90% 150px at 12% 0%,
+      rgba(28, 110, 240, 0.72) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      80% 170px at 88% 4%,
+      rgba(130, 178, 255, 0.45) 0%,
+      transparent 74%
+    ),
+    linear-gradient(
+      180deg,
+      #2b74e4 0px,
+      #639af6 44px,
+      #b7d3fe 96px,
+      #edf4ff 165px,
+      #ffffff 280px,
+      #ffffff 100%
+    );
+}
+
 /* Global ClipThat Button System (Reference 1 proportions, outer rim, soft lower-edge polish) */
 .btn-clipthat-black {
   display: inline-flex;

@@ -3,7 +3,6 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Eye, EyeOff, KeyRound, Loader2, Lock, Mail, ShieldCheck, User } from 'lucide-react';
 import {
   readPendingReferralCode,
@@ -241,16 +240,16 @@ export function AuthFormCard({
   };
 
   return (
-    <div className="w-full max-w-[420px] rounded-[28px] border border-black/[0.08] bg-white p-6 sm:p-8 text-[#141A12] shadow-[0_24px_70px_rgba(16,36,78,0.14)]">
-      {/* Official ClipThat PNG Logo + Heading */}
-      <div className="mb-6">
+    <div className="w-full max-w-[400px] h-full max-h-[650px] flex flex-col justify-between text-[#141A12]">
+      {/* FIXED TOP SECTION — Logo, Heading, Description, and Mode Switch stay anchored */}
+      <div className="shrink-0 pt-1">
         <div className="flex items-center justify-between gap-3">
           <img
             src="/assets/clipthat-logo.png"
             alt="ClipThat"
-            width={1274}
-            height={296}
-            className="h-6 w-auto object-contain block"
+            width={2172}
+            height={724}
+            className="h-7 sm:h-8 w-auto object-contain block"
           />
           {adminPinScreen && (
             <button
@@ -260,7 +259,7 @@ export function AuthFormCard({
                 setAdminPin('');
                 setError('');
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#141A12]/65 hover:text-[#141A12] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#141A12]/70 hover:text-[#141A12] transition-colors cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Back</span>
@@ -268,145 +267,127 @@ export function AuthFormCard({
           )}
         </div>
 
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={`${mode}:${adminPinScreen ? 'pin' : 'auth'}`}
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+        <h1 className="mt-3.5 sm:mt-4 font-display text-[26px] sm:text-[30px] font-semibold tracking-[-0.028em] text-[#141A12] leading-tight">
+          {adminPinScreen
+            ? 'Admin Verification'
+            : mode === 'signup'
+              ? 'Create Account'
+              : 'Welcome Back'}
+        </h1>
+        <p className="mt-1 text-[13px] sm:text-sm text-[#141A12]/72 leading-snug min-h-[2.35rem]">
+          {adminPinScreen
+            ? 'Enter your security PIN to continue.'
+            : mode === 'signup'
+              ? 'Start turning long-form videos into vertical shorts.'
+              : 'Sign in to configure shorts, custom captions and downloads.'}
+        </p>
+
+        {!adminPinScreen ? (
+          <div
+            role="tablist"
+            aria-label="Authentication mode"
+            className="mt-2.5 grid grid-cols-2 gap-1 rounded-xl bg-black/[0.06] p-1"
           >
-            <h1 className="mt-5 font-display text-[28px] sm:text-[31px] font-semibold tracking-[-0.028em] text-[#141A12] leading-tight">
-              {adminPinScreen
-                ? 'Admin Verification'
-                : mode === 'signup'
-                  ? 'Create Account'
-                  : 'Welcome Back'}
-            </h1>
-            <p className="mt-1.5 text-sm text-[#141A12]/68 leading-relaxed">
-              {adminPinScreen
-                ? 'Enter your security PIN to continue.'
-                : mode === 'signup'
-                  ? 'Start turning long-form YouTube videos into vertical Shorts.'
-                  : 'Sign in to configure Shorts, custom captions, and downloads.'}
-            </p>
-          </motion.div>
-        </AnimatePresence>
-      </div>
-
-      {/* Mode Switcher Tabs (Sign In / Sign Up) */}
-      {!adminPinScreen && (
-        <div
-          role="tablist"
-          aria-label="Authentication mode"
-          className="grid grid-cols-2 gap-1 rounded-xl bg-[#F3F6FA] p-1 mb-5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'login'}
-            onClick={() => switchMode('login')}
-            className={`min-h-[38px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              mode === 'login'
-                ? 'bg-white text-[#141A12] shadow-sm'
-                : 'text-[#141A12]/60 hover:text-[#141A12]'
-            }`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'signup'}
-            onClick={() => switchMode('signup')}
-            className={`min-h-[38px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              mode === 'signup'
-                ? 'bg-white text-[#141A12] shadow-sm'
-                : 'text-[#141A12]/60 hover:text-[#141A12]'
-            }`}
-          >
-            Sign Up
-          </button>
-        </div>
-      )}
-
-      {!supabaseConfigured && !adminPinScreen && (
-        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed">
-          Supabase authentication variables are not configured in this environment yet. Requests will return an explicit server status.
-        </div>
-      )}
-
-      {error && (
-        <div
-          role="alert"
-          className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 leading-relaxed"
-        >
-          {error}
-        </div>
-      )}
-
-      {notice && (
-        <div
-          role="status"
-          className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 leading-relaxed"
-        >
-          {notice}
-        </div>
-      )}
-
-      {adminPinScreen ? (
-        <form onSubmit={handleAdminStepTwoSubmit} className="space-y-4">
-          <div className="rounded-xl bg-[#F3F6FA] px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-[#141A12]/72">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'login'}
+              onClick={() => switchMode('login')}
+              className={`min-h-[36px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                mode === 'login'
+                  ? 'bg-white text-[#141A12] shadow-xs'
+                  : 'text-[#141A12]/65 hover:text-[#141A12]'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'signup'}
+              onClick={() => switchMode('signup')}
+              className={`min-h-[36px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                mode === 'signup'
+                  ? 'bg-white text-[#141A12] shadow-xs'
+                  : 'text-[#141A12]/65 hover:text-[#141A12]'
+              }`}
+            >
+              Sign Up
+            </button>
+          </div>
+        ) : (
+          <div className="mt-2.5 min-h-[44px] rounded-xl bg-black/[0.05] px-3.5 flex items-center gap-2.5 text-xs text-[#141A12]/75">
             <ShieldCheck className="w-4 h-4 text-[#0D62EB] shrink-0" aria-hidden="true" />
             <span className="truncate">{email.trim().toLowerCase()}</span>
           </div>
+        )}
+      </div>
 
-          <div>
-            <label htmlFor="admin-security-pin" className="block text-xs font-medium text-[#141A12]/75 mb-1.5">
-              4-Digit Security PIN
-            </label>
-            <div className="relative flex items-center">
-              <KeyRound className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 pointer-events-none" />
-              <input
-                id="admin-security-pin"
-                type={showPin ? 'text' : 'password'}
-                inputMode="numeric"
-                pattern="[0-9]{4}"
-                maxLength={4}
-                required
-                autoFocus
-                autoComplete="one-time-code"
-                value={adminPin}
-                onChange={(e) => setAdminPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                placeholder="••••"
-                className="w-full min-h-[50px] rounded-xl bg-[#F3F6FA] border border-transparent focus:border-[#0D62EB] focus:bg-white pl-10 pr-10 py-2 text-center font-mono text-lg tracking-[0.55em] text-[#141A12] placeholder:text-[#141A12]/35 placeholder:tracking-[0.45em] focus:outline-none transition-colors"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPin((v) => !v)}
-                aria-label={showPin ? 'Hide security PIN' : 'Show security PIN'}
-                className="absolute right-3 text-[#141A12]/45 hover:text-[#141A12] p-1 cursor-pointer"
-              >
-                {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
+      {/* MIDDLE SECTION — Only section that changes between Sign In and Sign Up */}
+      <div className="flex-1 min-h-0 flex flex-col justify-center py-2">
+        {!supabaseConfigured && !adminPinScreen && (
+          <div className="mb-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 leading-snug">
+            Supabase authentication variables are not configured in this environment yet.
           </div>
+        )}
 
-          <button
-            type="submit"
-            disabled={submitting || adminPin.length !== 4}
-            className="btn-clipthat-blue w-full mt-2 text-sm sm:text-[15px] disabled:opacity-60"
+        {error && (
+          <div
+            role="alert"
+            className="mb-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 leading-snug"
           >
-            {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Continue</span>}
-          </button>
-        </form>
-      ) : (
-        <>
-          <form onSubmit={handleStandardSubmit} className="space-y-3.5">
+            {error}
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className="mb-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 leading-snug"
+          >
+            {notice}
+          </div>
+        )}
+
+        {adminPinScreen ? (
+          <form id="clipthat-auth-pin-form" onSubmit={handleAdminStepTwoSubmit} className="space-y-3">
+            <div>
+              <label htmlFor="admin-security-pin" className="block text-xs font-medium text-[#141A12]/75 mb-1.5">
+                4-Digit Security PIN
+              </label>
+              <div className="relative flex items-center">
+                <KeyRound className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 pointer-events-none" />
+                <input
+                  id="admin-security-pin"
+                  type={showPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  pattern="[0-9]{4}"
+                  maxLength={4}
+                  required
+                  autoFocus
+                  autoComplete="one-time-code"
+                  value={adminPin}
+                  onChange={(e) => setAdminPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  placeholder="••••"
+                  className="w-full min-h-[48px] rounded-xl bg-white border border-black/14 focus:border-[#0D62EB] pl-10 pr-10 py-2 text-center font-mono text-lg tracking-[0.55em] text-[#141A12] placeholder:text-[#141A12]/35 placeholder:tracking-[0.45em] focus:outline-none transition-colors shadow-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin((v) => !v)}
+                  aria-label={showPin ? 'Hide security PIN' : 'Show security PIN'}
+                  className="absolute right-3 text-[#141A12]/45 hover:text-[#141A12] p-1 cursor-pointer"
+                >
+                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          </form>
+        ) : (
+          <form id="clipthat-auth-form" onSubmit={handleStandardSubmit} className="space-y-2.5 sm:space-y-3">
             {mode === 'signup' && (
               <div>
                 <label htmlFor="auth-name" className="sr-only">
-                  Full Name
+                  Your Name
                 </label>
                 <div className="relative flex items-center">
                   <User className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 pointer-events-none" />
@@ -417,8 +398,8 @@ export function AuthFormCard({
                     autoComplete="name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Your full name"
-                    className="w-full min-h-[46px] rounded-xl bg-[#F3F6FA] border border-transparent focus:border-[#0D62EB] focus:bg-white pl-10 pr-3.5 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors"
+                    placeholder="Your Name"
+                    className="w-full min-h-[42px] sm:min-h-[44px] rounded-xl bg-white border border-black/14 focus:border-[#0D62EB] pl-10 pr-3.5 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors shadow-xs"
                   />
                 </div>
               </div>
@@ -426,7 +407,7 @@ export function AuthFormCard({
 
             <div>
               <label htmlFor="auth-email" className="sr-only">
-                Email Address
+                Email
               </label>
               <div className="relative flex items-center">
                 <Mail className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 pointer-events-none" />
@@ -437,8 +418,8 @@ export function AuthFormCard({
                   autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full min-h-[46px] rounded-xl bg-[#F3F6FA] border border-transparent focus:border-[#0D62EB] focus:bg-white pl-10 pr-3.5 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors"
+                  placeholder="Email"
+                  className="w-full min-h-[42px] sm:min-h-[44px] rounded-xl bg-white border border-black/14 focus:border-[#0D62EB] pl-10 pr-3.5 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors shadow-xs"
                 />
               </div>
             </div>
@@ -456,8 +437,8 @@ export function AuthFormCard({
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === 'signup' ? 'Create password (min. 6 chars)' : 'Password'}
-                  className="w-full min-h-[46px] rounded-xl bg-[#F3F6FA] border border-transparent focus:border-[#0D62EB] focus:bg-white pl-10 pr-10 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors"
+                  placeholder={mode === 'signup' ? 'Password (min. 6 characters)' : 'Password'}
+                  className="w-full min-h-[42px] sm:min-h-[44px] rounded-xl bg-white border border-black/14 focus:border-[#0D62EB] pl-10 pr-10 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors shadow-xs"
                 />
                 <button
                   type="button"
@@ -469,32 +450,57 @@ export function AuthFormCard({
                 </button>
               </div>
             </div>
+          </form>
+        )}
+      </div>
 
-            {mode === 'login' && (
-              <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
-                <label className="inline-flex items-center gap-2 text-[#0D62EB] font-medium cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                    className="h-4 w-4 rounded accent-[#0D62EB] cursor-pointer"
-                  />
-                  <span>Remember Me</span>
-                </label>
+      {/* FIXED BOTTOM SECTION — Controls stay pinned in exact order without shifting */}
+      <div className="shrink-0 space-y-2.5 sm:space-y-3 pb-0.5">
+        {adminPinScreen ? (
+          <>
+            <button
+              type="submit"
+              form="clipthat-auth-pin-form"
+              disabled={submitting || adminPin.length !== 4}
+              className="btn-clipthat-blue w-full text-sm sm:text-[15px] disabled:opacity-60"
+            >
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Continue</span>}
+            </button>
+            <div className="h-[110px]" aria-hidden="true" />
+          </>
+        ) : (
+          <>
+            <div
+              className={`min-h-[22px] flex items-center justify-between gap-2 text-xs ${
+                mode === 'login' ? '' : 'invisible pointer-events-none'
+              }`}
+              aria-hidden={mode !== 'login'}
+            >
+              <label className="inline-flex items-center gap-2 text-[#0D62EB] font-medium cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  tabIndex={mode === 'login' ? 0 : -1}
+                  className="h-4 w-4 rounded accent-[#0D62EB] cursor-pointer"
+                />
+                <span>Remember Me</span>
+              </label>
 
-                <Link
-                  href="/auth/reset-password"
-                  className="font-medium text-[#0D62EB] hover:underline underline-offset-2"
-                >
-                  Forgot Password?
-                </Link>
-              </div>
-            )}
+              <Link
+                href="/auth/reset-password"
+                tabIndex={mode === 'login' ? 0 : -1}
+                className="font-medium text-[#0D62EB] hover:underline underline-offset-2"
+              >
+                Forgot Password?
+              </Link>
+            </div>
 
             <button
               type="submit"
+              form="clipthat-auth-form"
               disabled={submitting}
-              className="btn-clipthat-blue w-full mt-2 text-sm sm:text-[15px]"
+              className="btn-clipthat-blue w-full text-sm sm:text-[15px]"
             >
               {submitting ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -502,35 +508,35 @@ export function AuthFormCard({
                 <span>{mode === 'login' ? 'Sign In' : 'Create Account'}</span>
               )}
             </button>
-          </form>
 
-          <div className="my-4 flex items-center gap-3 text-xs text-[#141A12]/45">
-            <div className="h-px flex-1 bg-black/10" />
-            <span>or</span>
-            <div className="h-px flex-1 bg-black/10" />
-          </div>
+            <div className="flex items-center gap-3 text-[11px] font-medium text-[#141A12]/45 py-0.5">
+              <div className="h-px flex-1 bg-black/12" />
+              <span>OR</span>
+              <div className="h-px flex-1 bg-black/12" />
+            </div>
 
-          <button
-            type="button"
-            onClick={handleGoogleContinue}
-            className="w-full min-h-[48px] rounded-[16px] border border-black/12 bg-white hover:bg-[#F7F9FC] px-4 py-2.5 text-sm font-medium text-[#141A12] flex items-center justify-center gap-2.5 shadow-xs transition-colors cursor-pointer"
-          >
-            <GoogleMulticolorMark />
-            <span>{mode === 'login' ? 'Sign In with Google' : 'Sign Up with Google'}</span>
-          </button>
-
-          <p className="mt-5 text-center text-xs text-[#141A12]/65">
-            {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
             <button
               type="button"
-              onClick={() => switchMode(mode === 'login' ? 'signup' : 'login')}
-              className="font-semibold text-[#0D62EB] hover:underline cursor-pointer"
+              onClick={handleGoogleContinue}
+              className="w-full min-h-[46px] rounded-[16px] border border-black/14 bg-white hover:bg-[#F7F9FC] px-4 py-2 text-sm font-medium text-[#141A12] flex items-center justify-center gap-2.5 shadow-xs transition-colors cursor-pointer"
             >
-              {mode === 'login' ? 'Sign Up' : 'Sign In'}
+              <GoogleMulticolorMark />
+              <span>Sign in with Google</span>
             </button>
-          </p>
-        </>
-      )}
+
+            <p className="pt-0.5 text-center text-xs text-[#141A12]/70">
+              {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+              <button
+                type="button"
+                onClick={() => switchMode(mode === 'login' ? 'signup' : 'login')}
+                className="font-semibold text-[#0D62EB] hover:underline cursor-pointer"
+              >
+                {mode === 'login' ? 'Sign up' : 'Sign in'}
+              </button>
+            </p>
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -201,6 +201,8 @@ export function BrandCollageSection() {
             <img
               src="/assets/clipthat-logo.png"
               alt="ClipThat brand wordmark"
+              width={2172}
+              height={724}
               loading="lazy"
               decoding="async"
               className="h-11 w-auto object-contain"

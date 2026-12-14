@@ -97,9 +97,9 @@ function ResetPasswordContent() {
             <img
               src="/assets/clipthat-logo.png"
               alt="ClipThat"
-              width={1274}
-              height={296}
-              className="h-6 w-auto object-contain block"
+              width={2172}
+              height={724}
+              className="h-7 w-auto object-contain block"
             />
             <Link
               href="/auth"

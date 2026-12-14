@@ -20,15 +20,13 @@ export function RevealFooter() {
       <div className="relative z-10 mx-auto max-w-[1120px] px-5 sm:px-8 pt-16 pb-10 sm:pt-20 sm:pb-12">
         <div className="pb-10 border-b border-white/25 flex flex-col md:flex-row md:items-end justify-between gap-8">
           <div className="max-w-md">
-            <div className="inline-flex items-center rounded-2xl bg-white px-4 py-2 shadow-sm">
-              <img
-                src="/assets/clipthat-logo.png"
-                alt="ClipThat"
-                width={1274}
-                height={296}
-                className="h-7 sm:h-8 w-auto object-contain block"
-              />
-            </div>
+            <img
+              src="/assets/clipthat-logo.png"
+              alt="ClipThat"
+              width={2172}
+              height={724}
+              className="h-9 sm:h-10 w-auto object-contain block"
+            />
             <p className="mt-4 text-sm sm:text-base text-white/88 leading-relaxed">
               Turn long-form videos into crisp, captioned vertical clips ready for every short-form feed.
             </p>

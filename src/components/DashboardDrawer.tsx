@@ -73,14 +73,14 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
           <Link
             href="/"
             onClick={onClose}
-            className="inline-flex items-center rounded-xl bg-white px-2.5 py-1.5 shadow-sm hover:opacity-95 transition-opacity"
+            className="inline-flex items-center py-1 hover:opacity-90 transition-opacity"
           >
             <img
               src="/assets/clipthat-logo.png"
               alt="ClipThat"
-              width={1274}
-              height={296}
-              className="h-5 w-auto object-contain block"
+              width={2172}
+              height={724}
+              className="h-7 w-auto object-contain block"
             />
           </Link>
 
