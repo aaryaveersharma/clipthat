@@ -27,7 +27,7 @@ interface DashboardDrawerProps {
 export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, logout } = useAuth();
+  const { user, adminSession, logout } = useAuth();
 
   useEffect(() => {
     if (!open) return;
@@ -54,7 +54,7 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
   const secondaryItems = [
     { href: '/support', label: 'Creator Guide', icon: HelpCircle },
     { href: '/settings', label: 'Account Settings', icon: Settings },
-    ...(user?.role === 'admin'
+    ...(adminSession?.authenticated
       ? [{ href: '/admin', label: 'Admin Panel', icon: ShieldCheck }]
       : []),
   ];

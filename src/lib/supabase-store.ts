@@ -848,7 +848,8 @@ export async function getAdminUserDetail(targetUserId: string) {
 }
 
 export async function adminAdjustUserTokens(params: {
-  adminId: string;
+  adminId?: string | null;
+  adminEmail: string;
   targetUserId: string;
   deltaMillitokens: number;
   kind: 'admin_adjustment' | 'test_credit' | 'promo_grant';
@@ -857,12 +858,13 @@ export async function adminAdjustUserTokens(params: {
 }) {
   const admin = getSupabaseAdminClient();
   const { data, error } = await admin.rpc('admin_adjust_tokens_atomic', {
-    p_admin_id: params.adminId,
+    p_admin_id: params.adminId ?? null,
     p_target_user_id: params.targetUserId,
     p_delta_millitokens: params.deltaMillitokens,
     p_kind: params.kind,
     p_reason: params.reason.trim(),
     p_idempotency_key: params.idempotencyKey || null,
+    p_admin_email: normalizeEmail(params.adminEmail) || 'admin',
   });
 
   if (error || !data) {
@@ -936,7 +938,8 @@ export async function listAdminVouchers(): Promise<{
 }
 
 export async function createAdminVoucher(params: {
-  adminId: string;
+  adminId?: string | null;
+  adminEmail: string;
   code?: string;
   tokensAmount: number;
   maxRedemptions: number;
@@ -967,7 +970,7 @@ export async function createAdminVoucher(params: {
       max_redemptions: maxRedemptions,
       expires_at: params.expiresAt || null,
       is_active: true,
-      created_by_admin_id: params.adminId,
+      created_by_admin_id: params.adminId ?? null,
       note: (params.note || '').trim().slice(0, 160),
     })
     .select('*')
@@ -981,7 +984,8 @@ export async function createAdminVoucher(params: {
   }
 
   await admin.from('admin_audit_logs').insert({
-    admin_user_id: params.adminId,
+    admin_user_id: params.adminId ?? null,
+    admin_email: normalizeEmail(params.adminEmail) || 'admin',
     target_user_id: null,
     action_type: 'voucher_created',
     amount_millitokens: millitokens,
@@ -1002,7 +1006,8 @@ export async function createAdminVoucher(params: {
 }
 
 export async function toggleAdminVoucher(params: {
-  adminId: string;
+  adminId?: string | null;
+  adminEmail: string;
   voucherId: string;
   isActive: boolean;
 }) {
@@ -1019,7 +1024,8 @@ export async function toggleAdminVoucher(params: {
   }
 
   await admin.from('admin_audit_logs').insert({
-    admin_user_id: params.adminId,
+    admin_user_id: params.adminId ?? null,
+    admin_email: normalizeEmail(params.adminEmail) || 'admin',
     target_user_id: null,
     action_type: params.isActive ? 'voucher_enabled' : 'voucher_disabled',
     amount_millitokens: null,
@@ -1064,7 +1070,8 @@ export async function listAdminWaitlist(
 }
 
 export async function updateWaitlistStatus(params: {
-  adminId: string;
+  adminId?: string | null;
+  adminEmail: string;
   entryId: string;
   status: 'waitlisted' | 'invited' | 'archived';
 }) {
@@ -1079,7 +1086,8 @@ export async function updateWaitlistStatus(params: {
     throw new Error(error?.message || 'Waitlist entry not found.');
   }
   await admin.from('admin_audit_logs').insert({
-    admin_user_id: params.adminId,
+    admin_user_id: params.adminId ?? null,
+    admin_email: normalizeEmail(params.adminEmail) || 'admin',
     target_user_id: data.user_id || null,
     action_type: 'waitlist_status_updated',
     amount_millitokens: null,
@@ -1133,8 +1141,11 @@ export async function listAdminReferralsAndTransactions() {
     auditLogs: (auditLogs || []).map(
       (a): AdminAuditLogEntry => ({
         id: String(a.id),
-        adminUserId: String(a.admin_user_id),
-        adminEmail: profileMap.get(String(a.admin_user_id))?.email || 'Admin',
+        adminUserId: a.admin_user_id ? String(a.admin_user_id) : null,
+        adminEmail:
+          (typeof a.admin_email === 'string' && a.admin_email.trim()) ||
+          (a.admin_user_id ? profileMap.get(String(a.admin_user_id))?.email : null) ||
+          'Admin',
         targetUserId: a.target_user_id ? String(a.target_user_id) : null,
         targetEmail: a.target_user_id
           ? profileMap.get(String(a.target_user_id))?.email || null

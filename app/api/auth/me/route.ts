@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { verifyAdminSessionFromCookies } from '@/src/lib/admin-session';
 import {
   assertSameOriginMutation,
   getAuthenticatedUserProfile,
@@ -17,12 +18,17 @@ export async function GET() {
       ((process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()) ||
         true)
   );
+  const adminVerified = await verifyAdminSessionFromCookies();
+  const adminSession = adminVerified
+    ? { authenticated: true, email: adminVerified.email }
+    : null;
 
   if (!supabaseConfigured) {
     return NextResponse.json(
       {
         authenticated: false,
         user: null,
+        adminSession,
         supabaseConfigured: false,
         googleOAuthConfigured: false,
       },
@@ -37,6 +43,7 @@ export async function GET() {
         {
           authenticated: false,
           user: null,
+          adminSession,
           supabaseConfigured: true,
           googleOAuthConfigured,
         },
@@ -48,6 +55,7 @@ export async function GET() {
       authenticated: true,
       user,
       ledger,
+      adminSession,
       supabaseConfigured: true,
       googleOAuthConfigured,
     });
@@ -56,6 +64,7 @@ export async function GET() {
       {
         authenticated: false,
         user: null,
+        adminSession,
         supabaseConfigured: true,
         googleOAuthConfigured,
       },

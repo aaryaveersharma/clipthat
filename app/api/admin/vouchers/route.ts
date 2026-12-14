@@ -35,7 +35,8 @@ export async function POST(request: Request) {
     };
 
     const voucher = await createAdminVoucher({
-      adminId: auth.adminUser.id,
+      adminId: null,
+      adminEmail: auth.adminSession.email,
       code: body.code,
       tokensAmount: Number(body.tokensAmount),
       maxRedemptions: Number(body.maxRedemptions || 1),
@@ -60,7 +61,8 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ detail: 'Voucher ID is required.' }, { status: 400 });
     }
     const updated = await toggleAdminVoucher({
-      adminId: auth.adminUser.id,
+      adminId: null,
+      adminEmail: auth.adminSession.email,
       voucherId: body.voucherId,
       isActive: Boolean(body.isActive),
     });

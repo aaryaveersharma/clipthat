@@ -10,7 +10,7 @@ export async function GET(request: Request) {
 
   try {
     const stats = await getAdminOverviewStats();
-    return NextResponse.json({ stats, adminEmail: auth.adminUser.email });
+    return NextResponse.json({ stats, adminEmail: auth.adminSession.email });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to fetch admin overview.';
     return NextResponse.json({ detail: msg }, { status: 500 });

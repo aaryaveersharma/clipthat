@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { clearAdminSessionCookies } from '@/src/lib/admin-session';
 import { assertSameOriginMutation } from '@/src/lib/supabase-store';
 import { createSupabaseServerClient } from '@/src/lib/supabase/server';
 
@@ -16,5 +17,7 @@ export async function POST(request: Request) {
   } catch {
     // Clear best effort
   }
-  return NextResponse.json({ ok: true });
+  const res = NextResponse.json({ ok: true });
+  clearAdminSessionCookies(res, request);
+  return res;
 }

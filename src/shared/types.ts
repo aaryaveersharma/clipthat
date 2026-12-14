@@ -232,7 +232,7 @@ export interface AdminUserSummary {
 
 export interface AdminAuditLogEntry {
   id: string;
-  adminUserId: string;
+  adminUserId: string | null;
   adminEmail: string;
   targetUserId: string | null;
   targetEmail: string | null;

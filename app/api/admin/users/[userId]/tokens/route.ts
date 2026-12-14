@@ -51,7 +51,8 @@ export async function POST(
         : 'admin_adjustment';
 
     const result = await adminAdjustUserTokens({
-      adminId: auth.adminUser.id,
+      adminId: null,
+      adminEmail: auth.adminSession.email,
       targetUserId: userId,
       deltaMillitokens,
       kind: allowedKind,

@@ -33,7 +33,8 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ detail: 'Valid waitlist entryId and status are required.' }, { status: 400 });
     }
     const updated = await updateWaitlistStatus({
-      adminId: auth.adminUser.id,
+      adminId: null,
+      adminEmail: auth.adminSession.email,
       entryId: body.entryId,
       status: body.status,
     });

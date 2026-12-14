@@ -257,10 +257,11 @@ CREATE TABLE IF NOT EXISTS public.clipper_hub_waitlist (
 
 CREATE UNIQUE INDEX IF NOT EXISTS clipper_hub_waitlist_email_lower_idx ON public.clipper_hub_waitlist (lower(email));
 
--- 9. Admin Audit Logs (Immutable Audit Trail)
+-- 9. Admin Audit Logs (Immutable Audit Trail; supports two-step admin identifier email)
 CREATE TABLE IF NOT EXISTS public.admin_audit_logs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  admin_user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  admin_user_id uuid NULL REFERENCES public.profiles(id) ON DELETE SET NULL,
+  admin_email text NOT NULL DEFAULT 'admin',
   target_user_id uuid NULL REFERENCES public.profiles(id) ON DELETE SET NULL,
   action_type text NOT NULL,
   amount_millitokens bigint NULL,
@@ -268,6 +269,28 @@ CREATE TABLE IF NOT EXISTS public.admin_audit_logs (
   metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.admin_audit_logs ADD COLUMN IF NOT EXISTS admin_email text NOT NULL DEFAULT 'admin';
+ALTER TABLE public.admin_audit_logs ALTER COLUMN admin_user_id DROP NOT NULL;
+
+DO $$
+DECLARE
+  v_conname text;
+BEGIN
+  SELECT c.conname INTO v_conname
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = 'public'
+    AND t.relname = 'admin_audit_logs'
+    AND c.contype = 'f'
+    AND pg_get_constraintdef(c.oid) LIKE '%admin_user_id%';
+
+  IF v_conname IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE public.admin_audit_logs DROP CONSTRAINT %I', v_conname);
+    EXECUTE 'ALTER TABLE public.admin_audit_logs ADD CONSTRAINT admin_audit_logs_admin_user_id_fkey FOREIGN KEY (admin_user_id) REFERENCES public.profiles(id) ON DELETE SET NULL';
+  END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS admin_audit_logs_created_idx ON public.admin_audit_logs (created_at DESC);
 
@@ -517,13 +540,17 @@ END;
 $$;
 
 -- C) Admin Token Adjustment (Add / Deduct / TEST_CREDIT with audit log & non-negative guard)
+DROP FUNCTION IF EXISTS public.admin_adjust_tokens_atomic(uuid, uuid, bigint, text, text, text);
+DROP FUNCTION IF EXISTS public.admin_adjust_tokens_atomic(uuid, uuid, bigint, text, text, text, text);
+
 CREATE OR REPLACE FUNCTION public.admin_adjust_tokens_atomic(
   p_admin_id uuid,
   p_target_user_id uuid,
   p_delta_millitokens bigint,
   p_kind text,
   p_reason text,
-  p_idempotency_key text DEFAULT NULL
+  p_idempotency_key text DEFAULT NULL,
+  p_admin_email text DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -534,6 +561,7 @@ DECLARE
   v_admin public.profiles%ROWTYPE;
   v_target public.profiles%ROWTYPE;
   v_existing public.token_ledger%ROWTYPE;
+  v_actor_email text;
   v_total bigint;
   v_balance_after bigint;
   v_abs_deduct bigint;
@@ -553,9 +581,17 @@ BEGIN
 
   PERFORM set_config('clipthat.trusted_rpc', 'true', true);
 
-  SELECT * INTO v_admin FROM public.profiles WHERE id = p_admin_id;
-  IF NOT FOUND OR v_admin.role <> 'admin' THEN
-    RAISE EXCEPTION 'Administrator role required.';
+  IF p_admin_id IS NOT NULL THEN
+    SELECT * INTO v_admin FROM public.profiles WHERE id = p_admin_id;
+    IF NOT FOUND OR v_admin.role <> 'admin' THEN
+      RAISE EXCEPTION 'Administrator role required.';
+    END IF;
+    v_actor_email := COALESCE(NULLIF(btrim(p_admin_email), ''), v_admin.email);
+  ELSE
+    v_actor_email := NULLIF(btrim(COALESCE(p_admin_email, '')), '');
+    IF v_actor_email IS NULL THEN
+      RAISE EXCEPTION 'Administrator identifier required.';
+    END IF;
   END IF;
 
   IF p_idempotency_key IS NOT NULL AND btrim(p_idempotency_key) <> '' THEN
@@ -603,15 +639,16 @@ BEGIN
   END IF;
 
   INSERT INTO public.token_ledger (
-    user_id, kind, delta_millitokens, balance_after_millitokens, note, idempotency_key, actor_admin_id
+    user_id, kind, delta_millitokens, balance_after_millitokens, note, idempotency_key, actor_admin_id, metadata
   ) VALUES (
-    p_target_user_id, p_kind, p_delta_millitokens, v_balance_after, p_reason, NULLIF(btrim(COALESCE(p_idempotency_key, '')), ''), p_admin_id
+    p_target_user_id, p_kind, p_delta_millitokens, v_balance_after, p_reason, NULLIF(btrim(COALESCE(p_idempotency_key, '')), ''), p_admin_id,
+    jsonb_build_object('admin_email', v_actor_email)
   ) RETURNING id INTO v_ledger_id;
 
   INSERT INTO public.admin_audit_logs (
-    admin_user_id, target_user_id, action_type, amount_millitokens, reason, metadata
+    admin_user_id, admin_email, target_user_id, action_type, amount_millitokens, reason, metadata
   ) VALUES (
-    p_admin_id, p_target_user_id, p_kind, p_delta_millitokens, p_reason,
+    p_admin_id, v_actor_email, p_target_user_id, p_kind, p_delta_millitokens, p_reason,
     jsonb_build_object('ledger_id', v_ledger_id, 'balance_after_millitokens', v_balance_after)
   );
 
@@ -786,13 +823,13 @@ $$;
 -- Restrict RPC execute permissions from public/anon so only trusted server calls (service_role) invoke them
 REVOKE ALL ON FUNCTION public.deduct_tokens_for_job_atomic(uuid, uuid, bigint, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.refund_tokens_for_job_atomic(uuid, uuid, numeric, text) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.admin_adjust_tokens_atomic(uuid, uuid, bigint, text, text, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.admin_adjust_tokens_atomic(uuid, uuid, bigint, text, text, text, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.redeem_voucher_atomic(uuid, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.claim_referral_atomic(uuid, text) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.deduct_tokens_for_job_atomic(uuid, uuid, bigint, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.refund_tokens_for_job_atomic(uuid, uuid, numeric, text) TO service_role;
-GRANT EXECUTE ON FUNCTION public.admin_adjust_tokens_atomic(uuid, uuid, bigint, text, text, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.admin_adjust_tokens_atomic(uuid, uuid, bigint, text, text, text, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.redeem_voucher_atomic(uuid, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.claim_referral_atomic(uuid, text) TO service_role;
 

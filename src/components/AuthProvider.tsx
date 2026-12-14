@@ -66,9 +66,15 @@ export function clearPendingReferralCode(): void {
   }
 }
 
+interface AdminSessionStatus {
+  authenticated: boolean;
+  email: string;
+}
+
 interface AuthContextValue {
   user: PublicUserProfile | null;
   ledger: TokenLedgerEntry[];
+  adminSession: AdminSessionStatus | null;
   loading: boolean;
   supabaseConfigured: boolean;
   googleOAuthConfigured: boolean;
@@ -86,6 +92,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<PublicUserProfile | null>(null);
   const [ledger, setLedger] = useState<TokenLedgerEntry[]>([]);
+  const [adminSession, setAdminSession] = useState<AdminSessionStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [supabaseConfigured, setSupabaseConfigured] = useState(true);
   const [googleOAuthConfigured, setGoogleOAuthConfigured] = useState(false);
@@ -96,17 +103,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) {
         setUser(null);
         setLedger([]);
+        setAdminSession(null);
         return null;
       }
       const data = (await res.json()) as {
         authenticated: boolean;
         user: PublicUserProfile | null;
         ledger?: TokenLedgerEntry[];
+        adminSession?: AdminSessionStatus | null;
         supabaseConfigured?: boolean;
         googleOAuthConfigured?: boolean;
       };
       setSupabaseConfigured(data.supabaseConfigured !== false);
       setGoogleOAuthConfigured(Boolean(data.googleOAuthConfigured));
+      setAdminSession(data.adminSession?.authenticated ? data.adminSession : null);
       if (data.authenticated && data.user) {
         setUser(data.user);
         setLedger(Array.isArray(data.ledger) ? data.ledger : []);
@@ -117,6 +127,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return null;
     } catch {
       setUser(null);
+      setAdminSession(null);
       return null;
     } finally {
       setLoading(false);
@@ -133,6 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setUser(null);
       setLedger([]);
+      setAdminSession(null);
     }
   }, []);
 
@@ -163,6 +175,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         ledger,
+        adminSession,
         loading,
         supabaseConfigured,
         googleOAuthConfigured,

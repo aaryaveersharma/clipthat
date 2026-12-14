@@ -43,3 +43,8 @@ services:
         sync: false
       - key: REFERRAL_REWARDS_ENABLED
         value: "false"
+      - key: CLIPTHAT_ADMIN_PASSWORD
+        sync: false
+      - key: CLIPTHAT_ADMIN_PIN
+        sync: false
+
