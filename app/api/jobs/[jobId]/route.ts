@@ -14,7 +14,6 @@ import {
   resolveTaskStatusAndIp,
   stopFargateTaskSafely,
   syncCookiesIfNeeded,
-  triggerFargateWipe,
 } from '@/src/lib/clipforge-aws';
 import { transferOutputsToAzureAndShutdown } from '@/src/lib/azure-ingestion';
 import { generateAzureBlobSasUrl } from '@/src/lib/azure-storage';
@@ -114,38 +113,10 @@ export async function GET(
       return NextResponse.json({
         job_id: jobId,
         stage: 'wiped',
-        message: 'Temporary 5-minute window expired and clips were removed.',
+        message: 'Video files are unavailable.',
         wiped: true,
         expired: true,
         zip_ready: false,
-        self_destruct_remaining_sec: 0,
-      });
-    }
-
-    // Strict post-ready 5-minute absolute limit check
-    if (
-      session.stage === 'ready' &&
-      session.expiresAtMs &&
-      Date.now() >= session.expiresAtMs
-    ) {
-      await triggerFargateWipe(
-        jobId,
-        `Post-ready ${session.retentionSeconds}s retention period expired`
-      );
-      return NextResponse.json({
-        job_id: jobId,
-        stage: 'wiped',
-        message: `Your ${Math.round(session.retentionSeconds / 60)}-minute download window expired and files have been removed.`,
-        requested_shorts: session.requestedShorts,
-        generated_shorts: savedGen?.generatedShorts ?? session.requestedShorts,
-        clips: savedGen?.clips ?? [],
-        zip_ready: false,
-        wiped: true,
-        expired: true,
-        ready_at_ms: session.readyAtMs ?? null,
-        expires_at_ms: session.expiresAtMs ?? null,
-        retention_seconds: session.retentionSeconds,
-        subtitle_settings: session.subtitleSettings,
         self_destruct_remaining_sec: 0,
       });
     }

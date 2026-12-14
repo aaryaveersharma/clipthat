@@ -10,7 +10,6 @@ import {
   ArrowRight,
   Captions,
   Check,
-  Clock,
   Download,
   FileArchive,
   Film,
@@ -65,7 +64,6 @@ export default function GenerateJobPage() {
   const [job, setJob] = useState<LiveJobStatus | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const refreshedTerminalRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -124,45 +122,10 @@ export default function GenerateJobPage() {
     return () => window.clearInterval(id);
   }, [user, jobId, job?.stage, job?.wiped, job?.expired, pollStatus]);
 
-  useEffect(() => {
-    if (job?.stage !== 'ready' || job.wiped || job.expired) return;
-    const id = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [job?.stage, job?.wiped, job?.expired]);
-
-  const remainingSec = useMemo(() => {
-    if (!job) return 0;
-    if (job.wiped || job.expired || job.stage === 'wiped') return 0;
-    if (typeof job.expires_at_ms === 'number') {
-      return Math.max(0, Math.ceil((job.expires_at_ms - nowMs) / 1000));
-    }
-    if (typeof job.self_destruct_remaining_sec === 'number') {
-      return Math.max(0, job.self_destruct_remaining_sec);
-    }
-    return job.retention_seconds || 300;
-  }, [job, nowMs]);
-
   const isExpired =
     Boolean(job?.wiped) ||
     Boolean(job?.expired) ||
-    job?.stage === 'wiped' ||
-    (job?.stage === 'ready' && remainingSec <= 0);
-
-  const triggeredExpiryPollRef = useRef(false);
-  useEffect(() => {
-    if (
-      job?.stage === 'ready' &&
-      !job.wiped &&
-      !job.expired &&
-      remainingSec === 0 &&
-      !triggeredExpiryPollRef.current
-    ) {
-      triggeredExpiryPollRef.current = true;
-      void pollStatus();
-    }
-  }, [job?.stage, job?.wiped, job?.expired, remainingSec, pollStatus]);
+    job?.stage === 'wiped';
 
   const handleCancel = async () => {
     if (!jobId || cancelling) return;
@@ -196,8 +159,6 @@ export default function GenerateJobPage() {
   const isFailed = stage === 'failed';
   const isCancelled = stage === 'cancelled';
 
-  const countdownMin = Math.floor(remainingSec / 60);
-  const countdownSec = String(remainingSec % 60).padStart(2, '0');
   const requestedCount = job?.requested_shorts || 5;
   const generatedCount = job?.generated_shorts ?? job?.clips?.length ?? 0;
 
@@ -263,23 +224,14 @@ export default function GenerateJobPage() {
               exit={{ opacity: 0 }}
               className="space-y-7"
             >
-              {/* 5-minute countdown & ZIP download bar */}
-              <div className="rounded-[24px] border border-amber-200 bg-white p-5 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-[0_16px_46px_rgba(16,32,68,0.1)]">
+              {/* Permanent Azure storage download bar */}
+              <div className="rounded-[24px] border border-emerald-200 bg-white p-5 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-[0_16px_46px_rgba(16,32,68,0.1)]">
                 <div className="space-y-1.5">
-                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-amber-700">
-                    <Clock className="w-4 h-4" />
-                    <span>5-Minute Temporary Download Window</span>
+                  <div className="text-xs font-semibold text-emerald-700">
+                    Your Shorts are safely stored
                   </div>
-                  <div className="flex items-baseline gap-3">
-                    <span className="font-mono text-3xl sm:text-4xl font-bold tabular-nums text-[#141A12]">
-                      {countdownMin}:{countdownSec}
-                    </span>
-                    <span className="text-xs text-[#141A12]/65">
-                      remaining before temporary files delete automatically
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#141A12]/68 max-w-xl">
-                    Download your Shorts now. After 5 minutes, temporary worker storage is wiped and the container shuts down cleanly.
+                  <p className="text-sm text-[#141A12]/68 max-w-xl">
+                    Your videos are permanently stored and can be downloaded whenever you need them.
                   </p>
                 </div>
 
@@ -395,10 +347,10 @@ export default function GenerateJobPage() {
                 </div>
                 <div className="space-y-1.5">
                   <h2 className="font-display text-lg font-semibold text-[#141A12]">
-                    5-Minute Download Window Closed
+                    Download files are no longer available
                   </h2>
                   <p className="text-sm text-[#141A12]/70">
-                    Temporary video files for this generation were automatically removed and the worker container has stopped.
+                    The saved video files could not be found. Your generation details and token ledger remain available.
                   </p>
                 </div>
               </div>
@@ -610,8 +562,8 @@ export default function GenerateJobPage() {
                     </>
                   )}
                   <div className="flex items-center justify-between">
-                    <dt className="text-[#141A12]/60">Download Retention</dt>
-                    <dd className="text-[#141A12] tabular-nums">5 minutes once ready</dd>
+                    <dt className="text-[#141A12]/60">Video Storage</dt>
+                    <dd className="text-[#141A12]">Permanent cloud storage</dd>
                   </div>
                 </dl>
 

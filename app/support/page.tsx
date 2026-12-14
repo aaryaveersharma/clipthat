@@ -25,9 +25,9 @@ const SUPPORT_STEPS = [
   },
   {
     number: 3,
-    title: '5-Minute Download Window & Ephemeral Storage',
+    title: 'Permanent Video Storage & Downloads',
     description:
-      'Once your Shorts finish rendering, individual MP4 files and the combined ZIP download stay available for 5 minutes. When the countdown ends, temporary worker storage is wiped and shut down.',
+      'Once your Shorts finish rendering, individual MP4 files and the combined ZIP are saved to secure cloud storage and remain available to download later.',
     actionLabel: 'Open Dashboard',
     actionHref: '/dashboard',
   },
@@ -62,7 +62,7 @@ export default function SupportPage() {
             Everything you need in 5 steps
           </h1>
           <p className="text-sm sm:text-base text-white/88 max-w-2xl leading-relaxed">
-            Token rates, temporary 5-minute downloads, burned captions with automatic subject tracking, and refund rules.
+            Token rates, permanent video storage, burned captions with automatic subject tracking, and refund rules.
           </p>
         </div>
 

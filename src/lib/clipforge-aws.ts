@@ -583,7 +583,7 @@ export async function triggerFargateWipe(jobId: string, reason = 'Retention wind
     stage: 'wiped',
     zipReady: false,
     expiredAt: new Date().toISOString(),
-    message: '5-minute temporary download window expired. Video files have been removed.',
+    message: 'Video files are unavailable.',
   });
 
   liveJobs.delete(jobId);

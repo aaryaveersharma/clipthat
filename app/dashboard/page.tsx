@@ -1115,9 +1115,9 @@ function DashboardContent() {
                   },
                   {
                     number: 3,
-                    title: 'Download MP4s or ZIP within 5 minutes',
+                    title: 'Download MP4s or ZIP anytime',
                     description:
-                      'Once processing completes, your 5-minute download countdown starts before the worker shuts down cleanly.',
+                      'Completed Shorts are saved to secure cloud storage and remain available after the worker shuts down.',
                   },
                 ]}
               />

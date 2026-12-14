@@ -166,7 +166,7 @@ export async function transferOutputsToAzureAndShutdown(
     console.warn('[AzureIngestion] Notice stopping Fargate task:', stopErr);
   }
 
-  // Remove from liveJobs tracking so no further polling or retention countdown occurs
+  // Remove the stopped worker from live tracking after permanent storage is secured.
   liveJobs.delete(jobId);
 
   return {
