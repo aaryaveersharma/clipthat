@@ -323,7 +323,7 @@ export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
               onClick={() => {
                 if (!selectedPlacement || !selectedConfig) return;
                 void saveConfig(selectedPlacement, {
-                  scale: Math.min(1.5, Math.round((selectedConfig.scale + 0.05) * 100) / 100),
+                  scale: Math.min(3, Math.round((selectedConfig.scale + 0.05) * 100) / 100),
                 });
               }}
               disabled={!selectedPlacement || saveState === 'saving'}

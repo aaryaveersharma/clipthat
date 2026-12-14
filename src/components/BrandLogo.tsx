@@ -105,7 +105,7 @@ export function BrandLogo({
           const change = (dx - dy) / 180;
           setPreview({
             ...persisted,
-            scale: Math.max(0.65, Math.min(1.5, Math.round((currentDrag.scale + change) * 100) / 100)),
+            scale: Math.max(0.65, Math.min(3, Math.round((currentDrag.scale + change) * 100) / 100)),
           });
         } else {
           setPreview({

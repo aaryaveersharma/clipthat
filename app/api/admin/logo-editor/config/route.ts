@@ -63,7 +63,7 @@ export async function POST(request: Request) {
       Math.abs(offsetY) > 28 ||
       !Number.isFinite(scale) ||
       scale < 0.65 ||
-      scale > 1.5
+      scale > 3
     ) {
       return NextResponse.json({ detail: 'Logo adjustment values are outside safe limits.' }, { status: 400 });
     }

@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS public.brand_logo_configs (
   image_url text NULL,
   offset_x numeric(6, 2) NOT NULL DEFAULT 0 CHECK (offset_x BETWEEN -28 AND 28),
   offset_y numeric(6, 2) NOT NULL DEFAULT 0 CHECK (offset_y BETWEEN -28 AND 28),
-  scale numeric(4, 2) NOT NULL DEFAULT 1 CHECK (scale BETWEEN 0.65 AND 1.5),
+  scale numeric(4, 2) NOT NULL DEFAULT 1 CHECK (scale BETWEEN 0.65 AND 3),
   version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
