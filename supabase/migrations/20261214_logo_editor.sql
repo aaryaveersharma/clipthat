@@ -7,7 +7,13 @@ CREATE TABLE IF NOT EXISTS public.brand_logo_configs (
       'workspace_header',
       'workspace_menu',
       'auth',
-      'password_reset'
+      'password_reset',
+      'showcase_logo',
+      'showcase_badge',
+      'showcase_billboard',
+      'showcase_hand',
+      'showcase_app_icon',
+      'grain_tile'
     )
   ),
   image_url text NULL,
@@ -31,7 +37,13 @@ VALUES
   ('workspace_header'),
   ('workspace_menu'),
   ('auth'),
-  ('password_reset')
+  ('password_reset'),
+  ('showcase_logo'),
+  ('showcase_badge'),
+  ('showcase_billboard'),
+  ('showcase_hand'),
+  ('showcase_app_icon'),
+  ('grain_tile')
 ON CONFLICT (placement) DO NOTHING;
 
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

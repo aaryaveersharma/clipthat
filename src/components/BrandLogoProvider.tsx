@@ -31,6 +31,21 @@ const DEFAULT_CONFIG: BrandLogoConfig = {
   version: 1,
 };
 
+const IMAGE_PLACEMENT_LABELS: Record<LogoPlacement, string> = {
+  landing_navbar: 'Landing navbar logo',
+  footer: 'Footer logo',
+  workspace_header: 'Workspace header logo',
+  workspace_menu: 'Workspace menu logo',
+  auth: 'Login/signup logo',
+  password_reset: 'Password reset logo',
+  showcase_logo: 'Built for Every Frame wordmark',
+  showcase_badge: 'Built for Every Frame badge icon',
+  showcase_billboard: 'Built for Every Frame billboard icon',
+  showcase_hand: 'Built for Every Frame image icon',
+  showcase_app_icon: 'Built for Every Frame app icon',
+  grain_tile: 'Site grain texture PNG',
+};
+
 export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
   const [configs, setConfigs] = useState<Partial<Record<LogoPlacement, BrandLogoConfig>>>({});
   const [editorEnabled, setEditorEnabled] = useState(false);
@@ -95,6 +110,22 @@ export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('focus', refresh);
     };
   }, [refreshConfigs]);
+
+  useEffect(() => {
+    const grain = { ...DEFAULT_CONFIG, ...configs.grain_tile };
+    const imageUrl = grain.imageUrl
+      ? `url("${grain.imageUrl.replace(/["\\\n\r]/g, '')}")`
+      : "url('/assets/grain-tile.png')";
+    document.documentElement.style.setProperty('--clipthat-grain-image', imageUrl);
+    document.documentElement.style.setProperty(
+      '--clipthat-grain-size',
+      `${Math.round(256 * grain.scale)}px ${Math.round(256 * grain.scale)}px`
+    );
+    document.documentElement.style.setProperty(
+      '--clipthat-grain-position',
+      `${grain.offsetX}px ${grain.offsetY}px`
+    );
+  }, [configs.grain_tile]);
 
   const getConfig = useCallback(
     (placement: LogoPlacement) => ({ ...DEFAULT_CONFIG, ...configs[placement] }),
@@ -193,12 +224,27 @@ export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
           className="fixed inset-x-3 bottom-3 z-[100] mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/15 bg-[#111318]/95 p-3 text-white shadow-[0_18px_48px_rgba(0,0,0,0.35)] backdrop-blur-xl"
         >
           <div className="min-w-[130px]">
-            <p className="text-xs font-semibold">Live logo editor</p>
+            <p className="text-xs font-semibold">Live PNG editor</p>
             <p className="text-[11px] text-white/65">
               {selectedPlacement ? selectedPlacement.replaceAll('_', ' ') : 'Select a logo'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Select a PNG placement to customize"
+              value={selectedPlacement || ''}
+              onChange={(event) => {
+                selectPlacement((event.target.value as LogoPlacement) || null);
+              }}
+              className="h-9 max-w-48 rounded-lg border border-white/15 bg-[#202329] px-2 text-xs text-white"
+            >
+              <option value="">Select a PNG</option>
+              {Object.entries(IMAGE_PLACEMENT_LABELS).map(([placement, label]) => (
+                <option key={placement} value={placement}>
+                  {label}
+                </option>
+              ))}
+            </select>
             <div className="grid grid-cols-3 gap-0.5" aria-label="Fine position adjustment">
               <span />
               <button
@@ -264,7 +310,7 @@ export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
                 });
               }}
               disabled={!selectedPlacement || saveState === 'saving'}
-              aria-label="Shrink selected logo"
+              aria-label="Shrink selected image"
               className="h-9 w-9 rounded-lg border border-white/15 bg-white/10 disabled:opacity-40"
             >
               <Minus className="mx-auto h-4 w-4" />
@@ -281,7 +327,7 @@ export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
                 });
               }}
               disabled={!selectedPlacement || saveState === 'saving'}
-              aria-label="Enlarge selected logo"
+              aria-label="Enlarge selected image"
               className="h-9 w-9 rounded-lg border border-white/15 bg-white/10 disabled:opacity-40"
             >
               <Plus className="mx-auto h-4 w-4" />
@@ -324,7 +370,7 @@ export function BrandLogoProvider({ children }: { children: React.ReactNode }) {
             ) : saveState === 'saved' ? (
               <span className="text-emerald-300">Saved live</span>
             ) : (
-              <span className="text-white/55">Drag to move · Use the corner handle to resize</span>
+              <span className="text-white/55">Select any PNG · Drag to move · Use the corner handle to resize</span>
             )}
           </div>
         </aside>

@@ -66,7 +66,7 @@ export default function SupportPage() {
           </p>
         </div>
 
-        <section className="rounded-[26px] border border-black/[0.08] bg-white p-6 sm:p-9 shadow-[0_18px_50px_rgba(16,32,68,0.1)]">
+        <section className="rounded-[4px] border border-black/[0.08] bg-white p-6 sm:p-9 shadow-[0_18px_50px_rgba(16,32,68,0.1)]">
           <ConnectedNumberedSteps
             animateStepsOnScroll={true}
             steps={SUPPORT_STEPS.map((item) => ({

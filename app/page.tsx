@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { savePendingUrl, useAuth } from '@/src/components/AuthProvider';
 import { WhyChooseUsWheel } from '@/src/components/WhyChooseUsWheel';
-import { LandingReferralSection } from '@/src/components/LandingReferralSection';
+import { BrandCollageSection } from '@/src/components/BrandCollageSection';
 import { BrandLogo } from '@/src/components/BrandLogo';
 import { RevealFooter } from '@/src/components/RevealFooter';
 import { useNavbarScrollVisibility } from '@/src/hooks/useNavbarScrollVisibility';
@@ -285,13 +285,6 @@ export default function ClipThatHomePage() {
                         <span>{user ? 'Open Dashboard' : 'Get Started / Sign In'}</span>
                         <ArrowUp className="w-4 h-4 rotate-45" />
                       </Link>
-                      <Link
-                        href="/referral"
-                        onClick={() => setMenuOpen(false)}
-                        className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors min-h-[44px] flex items-center"
-                      >
-                        Refer &amp; Earn
-                      </Link>
                       <button
                         type="button"
                         onClick={() => {
@@ -315,13 +308,6 @@ export default function ClipThatHomePage() {
                         className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/80 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer min-h-[44px]"
                       >
                         Why Choose Us
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => scrollToSection('referral')}
-                        className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/80 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer min-h-[44px]"
-                      >
-                        Refer and Earn
                       </button>
                     </div>
                   </motion.div>
@@ -564,7 +550,7 @@ export default function ClipThatHomePage() {
           </section>
 
           <WhyChooseUsWheel />
-          <LandingReferralSection />
+          <BrandCollageSection />
         </main>
       </div>
 

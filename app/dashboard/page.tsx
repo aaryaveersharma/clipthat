@@ -757,7 +757,8 @@ function DashboardContent() {
             {/* 4-Step Connected Numbered Customization System (Scroll-animated connecting lines only) */}
             <ConnectedNumberedSteps
               animateLinesOnScroll={true}
-              solidBlackSteps
+              animateStepsOnScroll={true}
+              solidBlackLine
               steps={[
                 {
                   number: 1,

@@ -4,7 +4,13 @@ export type LogoPlacement =
   | 'workspace_header'
   | 'workspace_menu'
   | 'auth'
-  | 'password_reset';
+  | 'password_reset'
+  | 'showcase_logo'
+  | 'showcase_badge'
+  | 'showcase_billboard'
+  | 'showcase_hand'
+  | 'showcase_app_icon'
+  | 'grain_tile';
 
 export interface BrandLogoConfig {
   imageUrl: string | null;
@@ -21,6 +27,12 @@ const PLACEMENTS: LogoPlacement[] = [
   'workspace_menu',
   'auth',
   'password_reset',
+  'showcase_logo',
+  'showcase_badge',
+  'showcase_billboard',
+  'showcase_hand',
+  'showcase_app_icon',
+  'grain_tile',
 ];
 
 export function isLogoPlacement(value: string): value is LogoPlacement {

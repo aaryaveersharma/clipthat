@@ -430,8 +430,6 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
           <div className="flex items-center gap-2.5 shrink-0">
             <a
               href="/api/admin/logo-editor/open"
-              target="_blank"
-              rel="noopener noreferrer"
               className="btn-clipthat-secondary text-xs inline-flex items-center gap-2"
             >
               <ExternalLink className="h-3.5 w-3.5" />
