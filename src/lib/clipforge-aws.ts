@@ -14,7 +14,9 @@ import {
   sanitizeSubtitleSettings,
 } from '@/src/shared/clipthat-config';
 import { refundTokensForJob, updateGenerationRecord } from '@/src/lib/supabase-store';
+export { updateGenerationRecord };
 import type { CostAuditMetrics, LiveJobStatus, SubtitleCustomization } from '@/src/shared/types';
+export type { LiveJobStatus };
 
 export const USAGE_FILE = '/tmp/clipforge_monthly_usage.json';
 export const MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024;
@@ -48,6 +50,9 @@ export interface LiveSession {
   wiped: boolean;
   costLogged: boolean;
   cookiesSynced: boolean;
+  azureIngested?: boolean;
+  youtubeUrl?: string;
+  tokensChargedMillitokens?: number;
   cancelled?: boolean;
   cancellationInProgress?: boolean;
   cancellationReason?: string;
@@ -701,15 +706,8 @@ export function startBackgroundSweeper(): void {
   const sweeperTimer = setInterval(async () => {
     const now = Date.now();
     for (const [jobId, session] of liveJobs.entries()) {
-      // Strict post-ready 5-minute (POST_READY_RETENTION_SECONDS) hard limit
-      if (session.stage === 'ready' && session.expiresAtMs && now >= session.expiresAtMs && !session.wiped) {
-        console.info(
-          `[RETENTION_WATCHDOG] Job ${jobId} reached ${session.retentionSeconds}s post-ready retention ceiling. Stopping worker and cleaning outputs.`
-        );
-        await triggerFargateWipe(
-          jobId,
-          `Post-ready ${session.retentionSeconds}s retention period expired`
-        );
+      // Once ready, files are stored permanently in Azure Blob Storage - no deletion
+      if (session.stage === 'ready') {
         continue;
       }
 

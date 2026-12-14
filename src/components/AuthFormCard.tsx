@@ -3,13 +3,14 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Eye, EyeOff, KeyRound, Loader2, Lock, Mail, ShieldCheck, User } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, KeyRound, Loader2, Lock, Mail, RotateCw, ShieldCheck, User } from 'lucide-react';
 import {
   readPendingReferralCode,
   savePendingReferralCode,
   savePendingUrl,
   useAuth,
 } from '@/src/components/AuthProvider';
+import { SixDigitOtpInput } from '@/src/components/SixDigitOtpInput';
 
 export type AuthFormMode = 'login' | 'signup';
 
@@ -58,9 +59,11 @@ export function AuthFormCard({
 
   const [mode, setMode] = useState<AuthFormMode>(initialMode);
   const [adminPinScreen, setAdminPinScreen] = useState(false);
+  const [signupOtpScreen, setSignupOtpScreen] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [otp, setOtp] = useState('');
   const [adminPin, setAdminPin] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showPin, setShowPin] = useState(false);
@@ -68,10 +71,12 @@ export function AuthFormCard({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(initialError);
   const [notice, setNotice] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
 
   useEffect(() => {
     setMode(initialMode);
     setAdminPinScreen(false);
+    setSignupOtpScreen(false);
   }, [initialMode]);
 
   useEffect(() => {
@@ -80,10 +85,20 @@ export function AuthFormCard({
     }
   }, [referralCode]);
 
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setOtpCooldown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpCooldown]);
+
   const switchMode = (nextMode: AuthFormMode) => {
     setMode(nextMode);
     setAdminPinScreen(false);
+    setSignupOtpScreen(false);
     setAdminPin('');
+    setOtp('');
     setPassword('');
     setShowPassword(false);
     setShowPin(false);
@@ -126,26 +141,39 @@ export function AuthFormCard({
 
     setSubmitting(true);
     try {
-      const activeRef = (referralCode || readPendingReferralCode()).trim().toUpperCase();
-      const endpoint = mode === 'signup' ? '/api/auth/register' : '/api/auth/login';
-      const payload =
-        mode === 'signup'
-          ? {
-              name: name.trim(),
-              email: email.trim(),
-              password,
-              ...(activeRef ? { referralCode: activeRef } : {}),
-            }
-          : {
-              email: email.trim(),
-              password,
-              rememberMe,
-            };
+      if (mode === 'signup') {
+        // Send OTP verification via Azure Communication Services
+        const otpRes = await fetch('/api/auth/otp/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: name.trim(),
+            email: email.trim().toLowerCase(),
+            password,
+            purpose: 'signup',
+          }),
+        });
+        const otpData = await otpRes.json();
+        if (!otpRes.ok) {
+          setError(otpData.error || 'Failed to send verification email.');
+          return;
+        }
 
-      const res = await fetch(endpoint, {
+        setSignupOtpScreen(true);
+        setOtpCooldown(otpData.cooldownSeconds || 45);
+        setNotice('A 6-digit verification code has been sent to your email.');
+        return;
+      }
+
+      // Login mode
+      const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+          rememberMe,
+        }),
       });
       const data = (await res.json()) as {
         detail?: string;
@@ -166,11 +194,64 @@ export function AuthFormCard({
         return;
       }
 
-      if (data.requiresEmailVerification) {
-        setNotice(
-          data.detail ||
-            'Account created. Please check your inbox and confirm your email address before signing in.'
-        );
+      await refreshUser();
+      const dest = buildDestination();
+      if (onSuccess) onSuccess();
+      router.push(dest);
+    } catch {
+      setError('Unable to reach ClipThat authentication server.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifySignupOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    setError('');
+    setNotice('');
+
+    const cleanOtp = otp.trim();
+    if (cleanOtp.length !== 6) {
+      setError('Please enter the full 6-digit verification code.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          otp: cleanOtp,
+          purpose: 'signup',
+          password,
+          name: name.trim(),
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data.verified) {
+        setError(data.error || 'Verification failed. Please check your code.');
+        return;
+      }
+
+      // Log in now that user is verified and created in Supabase
+      const loginRes = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          password,
+          rememberMe: true,
+        }),
+      });
+
+      if (!loginRes.ok) {
+        setNotice('Account verified! Please sign in with your credentials.');
+        setSignupOtpScreen(false);
+        setMode('login');
         return;
       }
 
@@ -179,7 +260,37 @@ export function AuthFormCard({
       if (onSuccess) onSuccess();
       router.push(dest);
     } catch {
-      setError('Unable to reach ClipThat authentication server.');
+      setError('Unable to complete email verification.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResendSignupOtp = async () => {
+    if (submitting || otpCooldown > 0) return;
+    setError('');
+    setNotice('');
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim().toLowerCase(),
+          password,
+          purpose: 'signup',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to resend code.');
+        return;
+      }
+      setOtpCooldown(data.cooldownSeconds || 45);
+      setNotice('A fresh verification code was sent to your email.');
+    } catch {
+      setError('Failed to resend code.');
     } finally {
       setSubmitting(false);
     }
@@ -241,7 +352,7 @@ export function AuthFormCard({
 
   return (
     <div className="w-full max-w-[400px] h-full max-h-[650px] flex flex-col justify-between text-[#141A12]">
-      {/* FIXED TOP SECTION — Logo, Heading, Description, and Mode Switch stay anchored */}
+      {/* FIXED TOP SECTION — Logo, Heading, Description */}
       <div className="shrink-0 pt-1">
         <div className="flex items-center justify-between gap-3">
           <img
@@ -249,15 +360,22 @@ export function AuthFormCard({
             alt="ClipThat"
             width={2172}
             height={724}
-            className="h-7 sm:h-8 w-auto object-contain block"
+            className="h-8 sm:h-9 w-auto object-contain block"
           />
-          {adminPinScreen && (
+          {(adminPinScreen || signupOtpScreen) && (
             <button
               type="button"
               onClick={() => {
-                setAdminPinScreen(false);
-                setAdminPin('');
+                if (adminPinScreen) {
+                  setAdminPinScreen(false);
+                  setAdminPin('');
+                }
+                if (signupOtpScreen) {
+                  setSignupOtpScreen(false);
+                  setOtp('');
+                }
                 setError('');
+                setNotice('');
               }}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-[#141A12]/70 hover:text-[#141A12] transition-colors cursor-pointer"
             >
@@ -270,19 +388,23 @@ export function AuthFormCard({
         <h1 className="mt-3.5 sm:mt-4 font-display text-[26px] sm:text-[30px] font-semibold tracking-[-0.028em] text-[#141A12] leading-tight">
           {adminPinScreen
             ? 'Admin Verification'
-            : mode === 'signup'
-              ? 'Create Account'
-              : 'Welcome Back'}
+            : signupOtpScreen
+              ? 'Verify Your Email'
+              : mode === 'signup'
+                ? 'Create Account'
+                : 'Welcome Back'}
         </h1>
         <p className="mt-1 text-[13px] sm:text-sm text-[#141A12]/72 leading-snug min-h-[2.35rem]">
           {adminPinScreen
             ? 'Enter your security PIN to continue.'
-            : mode === 'signup'
-              ? 'Start turning long-form videos into vertical shorts.'
-              : 'Sign in to configure shorts, custom captions and downloads.'}
+            : signupOtpScreen
+              ? 'Enter the six-digit verification code sent to your email address.'
+              : mode === 'signup'
+                ? 'Start turning long-form videos into vertical shorts.'
+                : 'Sign in to configure shorts, custom captions and downloads.'}
         </p>
 
-        {!adminPinScreen ? (
+        {!adminPinScreen && !signupOtpScreen ? (
           <div
             role="tablist"
             aria-label="Authentication mode"
@@ -323,9 +445,9 @@ export function AuthFormCard({
         )}
       </div>
 
-      {/* MIDDLE SECTION — Only section that changes between Sign In and Sign Up */}
+      {/* MIDDLE SECTION */}
       <div className="flex-1 min-h-0 flex flex-col justify-center py-2">
-        {!supabaseConfigured && !adminPinScreen && (
+        {!supabaseConfigured && !adminPinScreen && !signupOtpScreen && (
           <div className="mb-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 leading-snug">
             Supabase authentication variables are not configured in this environment yet.
           </div>
@@ -380,6 +502,46 @@ export function AuthFormCard({
                   {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+            </div>
+          </form>
+        ) : signupOtpScreen ? (
+          <form id="clipthat-signup-otp-form" onSubmit={handleVerifySignupOtp} className="space-y-4">
+            <div className="py-2">
+              <SixDigitOtpInput
+                value={otp}
+                onChange={setOtp}
+                disabled={submitting}
+                hasError={!!error}
+                autoFocus
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-[#141A12]/70 pt-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSignupOtpScreen(false);
+                  setOtp('');
+                  setError('');
+                }}
+                className="hover:underline text-[#141A12]/70 hover:text-[#141A12] cursor-pointer"
+              >
+                Edit registration details
+              </button>
+
+              <button
+                type="button"
+                onClick={handleResendSignupOtp}
+                disabled={otpCooldown > 0 || submitting}
+                className={`inline-flex items-center gap-1 font-medium ${
+                  otpCooldown > 0
+                    ? 'text-[#141A12]/40 cursor-not-allowed'
+                    : 'text-[#0D62EB] hover:underline cursor-pointer'
+                }`}
+              >
+                <RotateCw className={`w-3 h-3 ${submitting ? 'animate-spin' : ''}`} />
+                <span>{otpCooldown > 0 ? `Resend code in ${otpCooldown}s` : 'Resend Code'}</span>
+              </button>
             </div>
           </form>
         ) : (
@@ -454,7 +616,7 @@ export function AuthFormCard({
         )}
       </div>
 
-      {/* FIXED BOTTOM SECTION — Controls stay pinned in exact order without shifting */}
+      {/* FIXED BOTTOM SECTION */}
       <div className="shrink-0 space-y-2.5 sm:space-y-3 pb-0.5">
         {adminPinScreen ? (
           <>
@@ -465,6 +627,18 @@ export function AuthFormCard({
               className="btn-clipthat-blue w-full text-sm sm:text-[15px] disabled:opacity-60"
             >
               {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Continue</span>}
+            </button>
+            <div className="h-[110px]" aria-hidden="true" />
+          </>
+        ) : signupOtpScreen ? (
+          <>
+            <button
+              type="submit"
+              form="clipthat-signup-otp-form"
+              disabled={submitting || otp.trim().length !== 6}
+              className="btn-clipthat-blue w-full text-sm sm:text-[15px] disabled:opacity-60"
+            >
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Verify & Create Account</span>}
             </button>
             <div className="h-[110px]" aria-hidden="true" />
           </>

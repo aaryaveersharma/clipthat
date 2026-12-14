@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@aws-sdk/client-ecs": "^3.1188.0",
+    "@azure/communication-email": "^1.1.0",
+    "@azure/storage-blob": "^12.34.0",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/postcss": "^4.3.5",

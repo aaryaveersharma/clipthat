@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
+  Clock,
   Coins,
   Gift,
   HelpCircle,
@@ -12,7 +13,7 @@ import {
   LogOut,
   Settings,
   ShieldCheck,
-  Sparkles,
+  Video,
   X,
 } from 'lucide-react';
 import { formatTokenCount } from '@/src/shared/clipthat-config';
@@ -46,8 +47,9 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
 
   const primaryItems = [
     { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { href: '/your-videos', label: 'Your Videos', icon: Video },
     { href: '/referral', label: 'Refer & Earn', icon: Gift },
-    { href: '/clipper-hub', label: 'Clipper Hub', icon: Sparkles },
+    { href: '/clipper-hub', label: 'Clipper Hub', icon: Clock },
     { href: '/buy-tokens', label: 'Buy Tokens', icon: Coins },
   ];
 
@@ -76,11 +78,11 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
             className="inline-flex items-center py-1 hover:opacity-90 transition-opacity"
           >
             <img
-              src="/assets/clipthat-logo.png"
+              src="/assets/clipthat-logo-white.png"
               alt="ClipThat"
               width={2172}
               height={724}
-              className="h-7 w-auto object-contain block"
+              className="h-8 sm:h-9 w-auto object-contain block"
             />
           </Link>
 
@@ -153,10 +155,10 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
               </div>
             </div>
             <div className="text-right shrink-0">
-              <p className="font-mono text-xs font-semibold tabular-nums text-white">
+              <p className="font-display text-xs font-semibold tracking-tight tabular-nums text-white">
                 {formatTokenCount(user.totalMillitokens)}
               </p>
-              <p className="text-[10px] text-neutral-500">tokens</p>
+              <p className="text-[10px] text-neutral-500 font-medium">tokens</p>
             </div>
           </div>
         )}

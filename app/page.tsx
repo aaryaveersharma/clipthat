@@ -9,6 +9,7 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Film,
   Link2,
   Loader2,
@@ -233,7 +234,7 @@ export default function ClipThatHomePage() {
                   alt="ClipThat"
                   width={2172}
                   height={724}
-                  className="h-6 sm:h-7 w-auto object-contain block"
+                  className="h-8 sm:h-9 w-auto object-contain block"
                 />
               </button>
 
@@ -338,7 +339,7 @@ export default function ClipThatHomePage() {
               href="/clipper-hub"
               className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/30 bg-[#151A13]/82 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#151A13] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             >
-              <Sparkles className="w-3.5 h-3.5 text-white shrink-0" aria-hidden="true" />
+              <Clock className="w-3.5 h-3.5 text-white shrink-0" aria-hidden="true" />
               <span className="whitespace-nowrap">Clipper Hub · Join Waitlist</span>
             </Link>
 

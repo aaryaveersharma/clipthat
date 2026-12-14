@@ -1133,6 +1133,7 @@ function DashboardContent() {
                 </div>
 
                 <ConnectedNumberedSteps
+                  animateLinesOnScroll={true}
                   steps={[
                     {
                       number: 1,
