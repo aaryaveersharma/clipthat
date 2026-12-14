@@ -119,24 +119,62 @@ export async function ensureProfileForAuthUser(authUser: User): Promise<ProfileR
         ? meta.picture
         : null;
 
+  const insertPayload = {
+    id: authUser.id,
+    email,
+    name: rawName.slice(0, 80) || 'Creator',
+    provider,
+    avatar_url: avatarUrl,
+    referral_code: generateLocalReferralCandidate(),
+    last_active_at: new Date().toISOString(),
+  };
+
   const { data: inserted, error: insertErr } = await admin
     .from('profiles')
-    .insert({
-      id: authUser.id,
-      email,
-      name: rawName.slice(0, 80) || 'Creator',
-      provider,
-      avatar_url: avatarUrl,
-      referral_code: generateLocalReferralCandidate(),
-      last_active_at: new Date().toISOString(),
-    })
+    .insert(insertPayload)
     .select('*')
     .single();
 
-  if (insertErr || !inserted) {
-    throw new Error(insertErr?.message || 'Unable to provision user profile.');
+  if (!insertErr && inserted) {
+    return inserted as ProfileRow;
   }
-  return inserted as ProfileRow;
+
+  // Handle unique key collision (trigger created row concurrently or stale orphan profile exists with same email)
+  if (insertErr?.code === '23505') {
+    const { data: concurrentRow } = await admin
+      .from('profiles')
+      .select('*')
+      .eq('id', authUser.id)
+      .maybeSingle();
+    if (concurrentRow) {
+      return concurrentRow as ProfileRow;
+    }
+
+    if (email) {
+      const { data: conflictByEmail } = await admin
+        .from('profiles')
+        .select('*')
+        .ilike('email', email)
+        .maybeSingle();
+
+      if (conflictByEmail && String(conflictByEmail.id) !== authUser.id) {
+        const { data: authLookup } = await admin.auth.admin.getUserById(String(conflictByEmail.id));
+        if (!authLookup?.user) {
+          await admin.from('profiles').delete().eq('id', String(conflictByEmail.id));
+          const { data: retried, error: retryErr } = await admin
+            .from('profiles')
+            .insert({ ...insertPayload, referral_code: generateLocalReferralCandidate() })
+            .select('*')
+            .single();
+          if (!retryErr && retried) {
+            return retried as ProfileRow;
+          }
+        }
+      }
+    }
+  }
+
+  throw new Error(insertErr?.message || 'Unable to provision user profile.');
 }
 
 function mapProfileToPublic(

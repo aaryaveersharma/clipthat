@@ -8,7 +8,11 @@ import {
   resolveAppOrigin,
   sanitizeNextPath,
 } from '@/src/lib/google-oauth';
-import { createSupabaseServerClient } from '@/src/lib/supabase/server';
+import {
+  applySupabaseCookiesToResponse,
+  createSupabaseServerClient,
+  type PendingSupabaseCookie,
+} from '@/src/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,7 +44,11 @@ export async function GET(request: Request) {
     return NextResponse.redirect(fail);
   }
 
-  const supabase = await createSupabaseServerClient({ persistent: true });
+  const pendingCookies: PendingSupabaseCookie[] = [];
+  const supabase = await createSupabaseServerClient({
+    persistent: true,
+    cookieCollector: pendingCookies,
+  });
   if (!supabase) {
     const fail = new URL('/auth', origin);
     fail.searchParams.set('error', 'Supabase authentication is not configured on this server.');
@@ -65,6 +73,12 @@ export async function GET(request: Request) {
   }
 
   const res = NextResponse.redirect(new URL(nextPath, origin));
-  res.headers.append('Set-Cookie', `${REFERRAL_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
+  applySupabaseCookiesToResponse(res, pendingCookies);
+  res.cookies.set(REFERRAL_COOKIE_NAME, '', {
+    path: '/',
+    maxAge: 0,
+    httpOnly: true,
+    sameSite: 'lax',
+  });
   return res;
 }

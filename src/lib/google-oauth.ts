@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import {
   claimReferralForUser,
@@ -7,7 +8,11 @@ import {
 } from '@/src/lib/supabase-store';
 import { getSupabaseAdminClient, SupabaseNotConfiguredError } from '@/src/lib/supabase/admin';
 import { getSupabasePublicConfig } from '@/src/lib/supabase/config';
-import { createSupabaseServerClient } from '@/src/lib/supabase/server';
+import {
+  applySupabaseCookiesToResponse,
+  createSupabaseServerClient,
+  type PendingSupabaseCookie,
+} from '@/src/lib/supabase/server';
 
 export const OAUTH_NONCE_COOKIE = 'clipthat_oauth_nonce';
 export const REFERRAL_COOKIE_NAME = 'clipthat_ref_code';
@@ -121,7 +126,11 @@ export async function startGoogleOAuthRedirect(request: Request): Promise<NextRe
   }
 
   // Fallback: Use Supabase Auth native Google OAuth PKCE flow directly
-  const supabase = await createSupabaseServerClient();
+  const pendingCookies: PendingSupabaseCookie[] = [];
+  const supabase = await createSupabaseServerClient({
+    persistent: true,
+    cookieCollector: pendingCookies,
+  });
   if (!supabase) {
     const errUrl = new URL('/auth', origin);
     errUrl.searchParams.set('next', safeNext);
@@ -151,7 +160,35 @@ export async function startGoogleOAuthRedirect(request: Request): Promise<NextRe
     return NextResponse.redirect(errUrl);
   }
 
-  return NextResponse.redirect(data.url);
+  const res = NextResponse.redirect(data.url);
+  applySupabaseCookiesToResponse(res, pendingCookies);
+  return res;
+}
+
+async function findAuthUserByEmail(admin: SupabaseClient, cleanEmail: string): Promise<User | null> {
+  // Fast O(1) lookup via public.profiles first
+  const { data: profileRow } = await admin
+    .from('profiles')
+    .select('id')
+    .ilike('email', cleanEmail)
+    .maybeSingle();
+
+  if (profileRow?.id) {
+    const { data: byId } = await admin.auth.admin.getUserById(String(profileRow.id));
+    if (byId?.user && normalizeEmail(byId.user.email || '') === cleanEmail) {
+      return byId.user;
+    }
+  }
+
+  // Fallback paginated scan in case user exists in auth.users without a profile row yet
+  for (let page = 1; page <= 10; page += 1) {
+    const { data: listData, error } = await admin.auth.admin.listUsers({ page, perPage: 500 });
+    if (error || !listData?.users?.length) break;
+    const match = listData.users.find((u) => normalizeEmail(u.email || '') === cleanEmail);
+    if (match) return match;
+    if (listData.users.length < 500) break;
+  }
+  return null;
 }
 
 async function signIntoSupabaseWithGoogleProfile(params: {
@@ -159,8 +196,12 @@ async function signIntoSupabaseWithGoogleProfile(params: {
   email: string;
   name: string;
   avatarUrl: string | null;
+  cookieCollector: PendingSupabaseCookie[];
 }): Promise<{ userId: string }> {
-  const supabase = await createSupabaseServerClient({ persistent: true });
+  const supabase = await createSupabaseServerClient({
+    persistent: true,
+    cookieCollector: params.cookieCollector,
+  });
   const admin = getSupabaseAdminClient();
   if (!supabase) throw new SupabaseNotConfiguredError();
 
@@ -178,12 +219,8 @@ async function signIntoSupabaseWithGoogleProfile(params: {
 
   // 2) Guaranteed server bridge: find or create verified Supabase Auth user and issue real Supabase session via OTP link verification
   const cleanEmail = normalizeEmail(params.email);
-  const { data: listData } = await admin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-  const existingAuthUser = listData?.users?.find(
-    (u) => normalizeEmail(u.email || '') === cleanEmail
-  );
+  let targetUser = await findAuthUserByEmail(admin, cleanEmail);
 
-  let targetUser = existingAuthUser || null;
   if (!targetUser) {
     const { data: created, error: createErr } = await admin.auth.admin.createUser({
       email: cleanEmail,
@@ -198,10 +235,19 @@ async function signIntoSupabaseWithGoogleProfile(params: {
         providers: ['google'],
       },
     });
-    if (createErr || !created.user) {
-      throw new Error(createErr?.message || 'Unable to create Supabase user for Google sign-in.');
+    if (created?.user) {
+      targetUser = created.user;
+    } else if (createErr) {
+      const msg = createErr.message.toLowerCase();
+      if (msg.includes('already') || msg.includes('registered') || msg.includes('exists')) {
+        targetUser = await findAuthUserByEmail(admin, cleanEmail);
+      }
+      if (!targetUser) {
+        throw new Error(createErr.message || 'Unable to create Supabase user for Google sign-in.');
+      }
+    } else {
+      throw new Error('Unable to create Supabase user for Google sign-in.');
     }
-    targetUser = created.user;
   }
 
   await ensureProfileForAuthUser(targetUser);
@@ -328,11 +374,13 @@ export async function handleGoogleOAuthCallback(request: Request): Promise<NextR
       throw new Error('Google account does not expose a verified email address.');
     }
 
+    const pendingCookies: PendingSupabaseCookie[] = [];
     const { userId } = await signIntoSupabaseWithGoogleProfile({
       idToken: tokenData.id_token,
       email: profile.email,
       name: profile.name || profile.email.split('@')[0] || 'Creator',
       avatarUrl: profile.picture || null,
+      cookieCollector: pendingCookies,
     });
 
     const refToClaim = stateRef || (readCookie(request, REFERRAL_COOKIE_NAME) || '').trim().toUpperCase();
@@ -341,17 +389,15 @@ export async function handleGoogleOAuthCallback(request: Request): Promise<NextR
     }
 
     const res = NextResponse.redirect(new URL(nextPath, origin));
+    applySupabaseCookiesToResponse(res, pendingCookies);
     const isHttps = origin.startsWith('https://');
-    res.headers.append(
-      'Set-Cookie',
-      [
-        `${OAUTH_NONCE_COOKIE}=`,
-        'Path=/',
-        'Max-Age=0',
-        'HttpOnly',
-        ...(isHttps ? ['Secure', 'SameSite=Lax'] : ['SameSite=Lax']),
-      ].join('; ')
-    );
+    res.cookies.set(OAUTH_NONCE_COOKIE, '', {
+      path: '/',
+      maxAge: 0,
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: 'lax',
+    });
     return res;
   } catch (err) {
     const fail = new URL('/auth', origin);

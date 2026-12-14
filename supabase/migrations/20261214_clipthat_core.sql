@@ -6,10 +6,11 @@
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 1. Unique referral code generator
+-- 1. Unique referral code generator (uses built-in pg_catalog functions; never depends on pgcrypto search_path)
 CREATE OR REPLACE FUNCTION public.generate_clipthat_referral_code()
 RETURNS text
 LANGUAGE plpgsql
+SET search_path = public, extensions
 AS $$
 DECLARE
   candidate text;
@@ -17,12 +18,12 @@ DECLARE
 BEGIN
   LOOP
     attempt := attempt + 1;
-    candidate := 'CT-' || upper(substr(encode(gen_random_bytes(5), 'hex'), 1, 8));
+    candidate := 'CT-' || upper(substr(md5(random()::text || clock_timestamp()::text || COALESCE(pg_backend_pid()::text, '') || attempt::text), 1, 8));
     IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE referral_code = candidate) THEN
       RETURN candidate;
     END IF;
     IF attempt > 25 THEN
-      RETURN 'CT-' || upper(substr(encode(gen_random_bytes(8), 'hex'), 1, 12));
+      RETURN 'CT-' || upper(substr(md5(random()::text || clock_timestamp()::text || 'fallback'), 1, 12));
     END IF;
   END LOOP;
 END;
@@ -58,6 +59,10 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 );
 
 -- Safe additive column checks if profiles already existed prior to this migration
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS email text NOT NULL DEFAULT '';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS name text NOT NULL DEFAULT 'Creator';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'email';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS avatar_url text NULL;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'user';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS purchased_millitokens bigint NOT NULL DEFAULT 0;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS promo_millitokens bigint NOT NULL DEFAULT 0;
@@ -70,22 +75,25 @@ ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS subtitle_settings jsonb NOT
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS last_active_at timestamptz NULL;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
-UPDATE public.profiles
-SET referral_code = public.generate_clipthat_referral_code()
-WHERE referral_code IS NULL OR btrim(referral_code) = '';
+ALTER TABLE public.profiles ALTER COLUMN referral_code SET DEFAULT public.generate_clipthat_referral_code();
+
+-- Clean up any orphaned profiles not linked to an active auth.users row before enforcing unique email index
+DELETE FROM public.profiles p
+WHERE NOT EXISTS (SELECT 1 FROM auth.users u WHERE u.id = p.id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS profiles_email_lower_idx ON public.profiles (lower(email));
 CREATE UNIQUE INDEX IF NOT EXISTS profiles_referral_code_idx ON public.profiles (referral_code);
 CREATE INDEX IF NOT EXISTS profiles_role_idx ON public.profiles (role);
 CREATE INDEX IF NOT EXISTS profiles_referred_by_idx ON public.profiles (referred_by_user_id);
 
--- Prevent non-service-role clients from ever modifying privileged profile columns (role, balances, referral assignment)
+-- Prevent non-service-role clients (anon / authenticated JWTs) from modifying privileged profile columns
 CREATE OR REPLACE FUNCTION public.guard_privileged_profile_columns()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
-  IF auth.role() <> 'service_role' AND current_setting('clipthat.trusted_rpc', true) IS DISTINCT FROM 'true' THEN
+  IF COALESCE(auth.role(), '') IN ('anon', 'authenticated')
+     AND current_setting('clipthat.trusted_rpc', true) IS DISTINCT FROM 'true' THEN
     IF NEW.role IS DISTINCT FROM OLD.role
       OR NEW.purchased_millitokens IS DISTINCT FROM OLD.purchased_millitokens
       OR NEW.promo_millitokens IS DISTINCT FROM OLD.promo_millitokens
@@ -101,6 +109,11 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+
+-- Backfill any empty referral codes safely after guard update
+UPDATE public.profiles
+SET referral_code = public.generate_clipthat_referral_code()
+WHERE referral_code IS NULL OR btrim(referral_code) = '';
 
 DROP TRIGGER IF EXISTS trg_guard_privileged_profile_columns ON public.profiles;
 CREATE TRIGGER trg_guard_privileged_profile_columns
@@ -294,22 +307,25 @@ END $$;
 
 CREATE INDEX IF NOT EXISTS admin_audit_logs_created_idx ON public.admin_audit_logs (created_at DESC);
 
--- 10. Auto-provision profile on auth.users signup
+-- 10. Auto-provision profile on auth.users signup (resilient so Auth user creation never fails with DB error)
 CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
 DECLARE
   v_name text;
+  v_email text;
   v_provider text;
   v_avatar text;
 BEGIN
+  v_email := lower(btrim(COALESCE(NEW.email, '')));
   v_name := COALESCE(
     NULLIF(btrim(NEW.raw_user_meta_data ->> 'name'), ''),
     NULLIF(btrim(NEW.raw_user_meta_data ->> 'full_name'), ''),
-    split_part(COALESCE(NEW.email, 'creator'), '@', 1)
+    NULLIF(split_part(v_email, '@', 1), ''),
+    'Creator'
   );
   v_provider := CASE
     WHEN COALESCE(NEW.raw_app_meta_data ->> 'provider', '') = 'google' THEN 'google'
@@ -317,10 +333,17 @@ BEGIN
   END;
   v_avatar := NULLIF(btrim(COALESCE(NEW.raw_user_meta_data ->> 'avatar_url', NEW.raw_user_meta_data ->> 'picture', '')), '');
 
+  IF v_email <> '' THEN
+    DELETE FROM public.profiles p
+    WHERE lower(p.email) = v_email
+      AND p.id <> NEW.id
+      AND NOT EXISTS (SELECT 1 FROM auth.users u WHERE u.id = p.id);
+  END IF;
+
   INSERT INTO public.profiles (id, email, name, provider, avatar_url, referral_code)
   VALUES (
     NEW.id,
-    lower(COALESCE(NEW.email, '')),
+    v_email,
     left(v_name, 80),
     v_provider,
     v_avatar,
@@ -332,6 +355,10 @@ BEGIN
     updated_at = now();
 
   RETURN NEW;
+EXCEPTION
+  WHEN OTHERS THEN
+    RAISE WARNING 'handle_new_auth_user deferred profile insert for %: %', NEW.id, SQLERRM;
+    RETURN NEW;
 END;
 $$;
 

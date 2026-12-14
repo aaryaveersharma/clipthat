@@ -23,8 +23,7 @@ function AuthPageContent() {
   const errorMsg = searchParams.get('error') || '';
   const refCode = searchParams.get('ref') || '';
   const rawMode = searchParams.get('mode');
-  const modeParam =
-    rawMode === 'signup' ? 'signup' : rawMode === 'admin' ? 'admin' : 'login';
+  const modeParam = rawMode === 'signup' ? 'signup' : 'login';
 
   const [preservedUrl, setPreservedUrl] = useState(queryUrl);
 
@@ -45,7 +44,7 @@ function AuthPageContent() {
   }, [queryUrl, safeNext]);
 
   useEffect(() => {
-    if (!loading && user && modeParam !== 'admin' && !safeNext.startsWith('/admin')) {
+    if (!loading && user && !safeNext.startsWith('/admin')) {
       if (preservedUrl && safeNext.startsWith('/dashboard')) {
         const joinChar = safeNext.includes('?') ? '&' : '?';
         router.replace(`${safeNext}${joinChar}url=${encodeURIComponent(preservedUrl)}`);
@@ -53,7 +52,7 @@ function AuthPageContent() {
         router.replace(safeNext);
       }
     }
-  }, [loading, user, modeParam, safeNext, preservedUrl, router]);
+  }, [loading, user, safeNext, preservedUrl, router]);
 
   return (
     <div className="sandy-blue-white-canvas relative min-h-screen text-[#141A12] flex flex-col justify-between px-4 sm:px-6 py-7 overflow-x-clip">

@@ -142,7 +142,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
       const res = await fetch('/api/admin/overview', { cache: 'no-store' });
       const data = (await res.json()) as { stats?: AdminOverviewStats; detail?: string; code?: string };
       if (res.status === 401) {
-        router.replace('/auth?next=/admin&mode=admin');
+        router.replace('/auth?next=/admin');
         return;
       }
       if (res.status === 403) {
@@ -173,7 +173,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
     try {
       const res = await fetch(`/api/admin/users?q=${encodeURIComponent(query)}`, { cache: 'no-store' });
       if (res.status === 401) {
-        router.replace('/auth?next=/admin&mode=admin');
+        router.replace('/auth?next=/admin');
         return;
       }
       if (res.ok) {
@@ -286,7 +286,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
     try {
       await fetch('/api/auth/admin/logout', { method: 'POST' });
       await refreshUser();
-      router.replace('/auth?mode=admin');
+      router.replace('/auth');
       router.refresh();
     } finally {
       setSigningOut(false);

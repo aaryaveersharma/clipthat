@@ -12,7 +12,7 @@ import {
   useAuth,
 } from '@/src/components/AuthProvider';
 
-export type AuthFormMode = 'login' | 'signup' | 'admin';
+export type AuthFormMode = 'login' | 'signup';
 
 interface AuthFormCardProps {
   nextPath: string;
@@ -58,7 +58,7 @@ export function AuthFormCard({
   const { refreshUser, supabaseConfigured } = useAuth();
 
   const [mode, setMode] = useState<AuthFormMode>(initialMode);
-  const [adminStep, setAdminStep] = useState<'credentials' | 'pin'>('credentials');
+  const [adminPinScreen, setAdminPinScreen] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -72,7 +72,7 @@ export function AuthFormCard({
 
   useEffect(() => {
     setMode(initialMode);
-    setAdminStep('credentials');
+    setAdminPinScreen(false);
   }, [initialMode]);
 
   useEffect(() => {
@@ -83,7 +83,7 @@ export function AuthFormCard({
 
   const switchMode = (nextMode: AuthFormMode) => {
     setMode(nextMode);
-    setAdminStep('credentials');
+    setAdminPinScreen(false);
     setAdminPin('');
     setPassword('');
     setShowPassword(false);
@@ -116,8 +116,12 @@ export function AuthFormCard({
       setError('Please enter a valid email address.');
       return;
     }
-    if (password.length < 6) {
+    if (mode === 'signup' && password.length < 6) {
       setError('Password must be at least 6 characters.');
+      return;
+    }
+    if (!password) {
+      setError('Please enter your password.');
       return;
     }
 
@@ -147,10 +151,19 @@ export function AuthFormCard({
       const data = (await res.json()) as {
         detail?: string;
         requiresEmailVerification?: boolean;
+        adminStepRequired?: boolean;
       };
 
       if (!res.ok) {
         setError(data.detail || 'Authentication failed. Please check your details.');
+        return;
+      }
+
+      if (data.adminStepRequired) {
+        setPassword('');
+        setShowPassword(false);
+        setAdminPin('');
+        setAdminPinScreen(true);
         return;
       }
 
@@ -168,53 +181,6 @@ export function AuthFormCard({
       router.push(dest);
     } catch {
       setError('Unable to reach ClipThat authentication server.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleAdminStepOneSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting) return;
-    setError('');
-    setNotice('');
-
-    if (!email.trim().includes('@')) {
-      setError('Please enter a valid administrator email identifier.');
-      return;
-    }
-    if (!password) {
-      setError('Please enter the administrator password.');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await fetch('/api/auth/admin/step1', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.trim(),
-          password,
-        }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        step?: string;
-        detail?: string;
-      };
-
-      if (!res.ok || !data.ok) {
-        setError(data.detail || 'Incorrect administrator credentials.');
-        return;
-      }
-
-      setPassword('');
-      setShowPassword(false);
-      setAdminPin('');
-      setAdminStep('pin');
-    } catch {
-      setError('Unable to reach administrator verification server.');
     } finally {
       setSubmitting(false);
     }
@@ -248,7 +214,7 @@ export function AuthFormCard({
 
       if (!res.ok || !data.ok) {
         if (data.code === 'STEP1_REQUIRED' || data.code === 'LOCKED_OUT') {
-          setAdminStep('credentials');
+          setAdminPinScreen(false);
           setAdminPin('');
         }
         setError(data.detail || 'Incorrect security PIN. Please try again.');
@@ -274,8 +240,6 @@ export function AuthFormCard({
     window.location.href = `/api/auth/google?${params.toString()}`;
   };
 
-  const isAdminPinScreen = mode === 'admin' && adminStep === 'pin';
-
   return (
     <div className="w-full max-w-[420px] rounded-[28px] border border-black/[0.08] bg-white p-6 sm:p-8 text-[#141A12] shadow-[0_24px_70px_rgba(16,36,78,0.14)]">
       {/* Official ClipThat PNG Logo + Heading */}
@@ -288,11 +252,11 @@ export function AuthFormCard({
             height={296}
             className="h-6 w-auto object-contain block"
           />
-          {isAdminPinScreen && (
+          {adminPinScreen && (
             <button
               type="button"
               onClick={() => {
-                setAdminStep('credentials');
+                setAdminPinScreen(false);
                 setAdminPin('');
                 setError('');
               }}
@@ -306,40 +270,36 @@ export function AuthFormCard({
 
         <AnimatePresence mode="wait" initial={false}>
           <motion.div
-            key={`${mode}:${adminStep}`}
+            key={`${mode}:${adminPinScreen ? 'pin' : 'auth'}`}
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
           >
             <h1 className="mt-5 font-display text-[28px] sm:text-[31px] font-semibold tracking-[-0.028em] text-[#141A12] leading-tight">
-              {isAdminPinScreen
+              {adminPinScreen
                 ? 'Admin Verification'
-                : mode === 'admin'
-                  ? 'Admin Login'
-                  : mode === 'signup'
-                    ? 'Create Account'
-                    : 'Welcome Back'}
+                : mode === 'signup'
+                  ? 'Create Account'
+                  : 'Welcome Back'}
             </h1>
             <p className="mt-1.5 text-sm text-[#141A12]/68 leading-relaxed">
-              {isAdminPinScreen
+              {adminPinScreen
                 ? 'Enter your security PIN to continue.'
-                : mode === 'admin'
-                  ? 'Enter your administrator email identifier and password to verify access.'
-                  : mode === 'signup'
-                    ? 'Start turning long-form YouTube videos into vertical Shorts.'
-                    : 'Sign in to configure Shorts, custom captions, and downloads.'}
+                : mode === 'signup'
+                  ? 'Start turning long-form YouTube videos into vertical Shorts.'
+                  : 'Sign in to configure Shorts, custom captions, and downloads.'}
             </p>
           </motion.div>
         </AnimatePresence>
       </div>
 
-      {/* Mode Switcher Tabs (Hidden during Step 2 separate verification screen) */}
-      {!isAdminPinScreen && (
+      {/* Mode Switcher Tabs (Sign In / Sign Up) */}
+      {!adminPinScreen && (
         <div
           role="tablist"
           aria-label="Authentication mode"
-          className="grid grid-cols-3 gap-1 rounded-xl bg-[#F3F6FA] p-1 mb-5"
+          className="grid grid-cols-2 gap-1 rounded-xl bg-[#F3F6FA] p-1 mb-5"
         >
           <button
             type="button"
@@ -367,23 +327,10 @@ export function AuthFormCard({
           >
             Sign Up
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'admin'}
-            onClick={() => switchMode('admin')}
-            className={`min-h-[38px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              mode === 'admin'
-                ? 'bg-white text-[#141A12] shadow-sm'
-                : 'text-[#141A12]/60 hover:text-[#141A12]'
-            }`}
-          >
-            Admin Login
-          </button>
         </div>
       )}
 
-      {!supabaseConfigured && mode !== 'admin' && (
+      {!supabaseConfigured && !adminPinScreen && (
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed">
           Supabase authentication variables are not configured in this environment yet. Requests will return an explicit server status.
         </div>
@@ -407,7 +354,7 @@ export function AuthFormCard({
         </div>
       )}
 
-      {isAdminPinScreen ? (
+      {adminPinScreen ? (
         <form onSubmit={handleAdminStepTwoSubmit} className="space-y-4">
           <div className="rounded-xl bg-[#F3F6FA] px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-[#141A12]/72">
             <ShieldCheck className="w-4 h-4 text-[#0D62EB] shrink-0" aria-hidden="true" />
@@ -452,73 +399,6 @@ export function AuthFormCard({
           >
             {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Continue</span>}
           </button>
-        </form>
-      ) : mode === 'admin' ? (
-        <form onSubmit={handleAdminStepOneSubmit} className="space-y-3.5">
-          <div>
-            <label htmlFor="admin-email" className="sr-only">
-              Administrator Email
-            </label>
-            <div className="relative flex items-center">
-              <Mail className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 pointer-events-none" />
-              <input
-                id="admin-email"
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@clipthat.in"
-                className="w-full min-h-[46px] rounded-xl bg-[#F3F6FA] border border-transparent focus:border-[#0D62EB] focus:bg-white pl-10 pr-3.5 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="admin-password" className="sr-only">
-              Administrator Password
-            </label>
-            <div className="relative flex items-center">
-              <Lock className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 pointer-events-none" />
-              <input
-                id="admin-password"
-                type={showPassword ? 'text' : 'password'}
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Administrator password"
-                className="w-full min-h-[46px] rounded-xl bg-[#F3F6FA] border border-transparent focus:border-[#0D62EB] focus:bg-white pl-10 pr-10 py-2 text-sm text-[#141A12] placeholder:text-[#141A12]/42 focus:outline-none transition-colors"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-3 text-[#141A12]/45 hover:text-[#141A12] p-1 cursor-pointer"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="btn-clipthat-blue w-full mt-2 text-sm sm:text-[15px]"
-          >
-            {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Continue</span>}
-          </button>
-
-          <p className="pt-1 text-center text-xs text-[#141A12]/60">
-            Regular user?{' '}
-            <button
-              type="button"
-              onClick={() => switchMode('login')}
-              className="font-semibold text-[#0D62EB] hover:underline cursor-pointer"
-            >
-              Sign In
-            </button>
-          </p>
         </form>
       ) : (
         <>

@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 export default async function AdminPanelPage() {
   const adminSession = await verifyAdminSessionFromCookies();
   if (!adminSession) {
-    redirect('/auth?next=/admin&mode=admin');
+    redirect('/auth?next=/admin');
   }
 
   return <AdminPanelClient adminEmail={adminSession.email} />;

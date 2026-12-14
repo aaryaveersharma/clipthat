@@ -78,6 +78,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ detail: 'Unable to register account.' }, { status: 400 });
     }
 
+    // When email confirmation is enabled, Supabase returns an existing user with empty identities instead of throwing an error
+    if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return NextResponse.json(
+        { detail: 'An account with this email already exists. Please sign in instead.' },
+        { status: 409 }
+      );
+    }
+
     await ensureProfileForAuthUser(data.user);
 
     // Explicitly store display name in profiles
@@ -87,8 +95,6 @@ export async function POST(request: Request) {
       .update({ name: name.slice(0, 80), updated_at: new Date().toISOString() })
       .eq('id', data.user.id);
 
-    // Server-side referral attribution ONLY when session or confirmed user exists
-    // If email confirmation is required by Supabase settings (no session yet), still bind the pending referral safely on the server while keeping rewards disabled
     if (referralCode) {
       await claimReferralForUser({ userId: data.user.id, referralCode });
     }
