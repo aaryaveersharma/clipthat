@@ -22,7 +22,8 @@ import {
 } from 'lucide-react';
 import { savePendingUrl, useAuth } from '@/src/components/AuthProvider';
 import { WhyChooseUsWheel } from '@/src/components/WhyChooseUsWheel';
-import { BrandCollageSection } from '@/src/components/BrandCollageSection';
+import { LandingReferralSection } from '@/src/components/LandingReferralSection';
+import { BrandLogo } from '@/src/components/BrandLogo';
 import { RevealFooter } from '@/src/components/RevealFooter';
 import { useNavbarScrollVisibility } from '@/src/hooks/useNavbarScrollVisibility';
 import {
@@ -203,7 +204,7 @@ export default function ClipThatHomePage() {
   return (
     <div className="relative bg-[#3378E6] overflow-x-clip">
       {/* Main Website Content Layer — Scrolls smoothly above sticky Reveal Footer */}
-      <div className="sandy-canvas-base relative z-10 overflow-x-clip rounded-b-[28px] md:rounded-b-[44px] shadow-[0_20px_50px_rgba(12,26,58,0.28)]">
+      <div className="sandy-canvas-base relative z-10 overflow-x-clip rounded-b-[28px] md:rounded-b-[44px]">
         {/* Lightweight GPU-only Hero Drift + Pre-rendered Grain Tile */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden z-0">
           <div className="hero-ambient-layer absolute inset-x-0 top-0 h-[560px]" />
@@ -229,11 +230,10 @@ export default function ClipThatHomePage() {
                 aria-label="ClipThat Home"
                 className="flex items-center py-1 pl-0.5 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#141A12]/30 rounded-lg"
               >
-                <img
+                <BrandLogo
+                  placement="landing_navbar"
                   src="/assets/clipthat-logo.png"
                   alt="ClipThat"
-                  width={2172}
-                  height={724}
                   className="h-8 sm:h-9 w-auto object-contain block"
                 />
               </button>
@@ -318,10 +318,10 @@ export default function ClipThatHomePage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => scrollToSection('showcase')}
+                        onClick={() => scrollToSection('referral')}
                         className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/80 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer min-h-[44px]"
                       >
-                        Built for Every Frame
+                        Refer and Earn
                       </button>
                     </div>
                   </motion.div>
@@ -344,7 +344,7 @@ export default function ClipThatHomePage() {
             </Link>
 
             <h1 className="font-display text-center font-medium tracking-[-0.028em] leading-[1.07] text-[clamp(2.35rem,5.4vw,4.35rem)] text-balance max-w-4xl">
-              <span className="block text-[#F4F6F0]/76 drop-shadow-[0_1px_14px_rgba(20,30,14,0.2)]">
+              <span className="block text-white drop-shadow-[0_1px_14px_rgba(20,30,14,0.2)]">
                 Turn long form videos
               </span>
               <span className="block text-white drop-shadow-[0_2px_16px_rgba(20,30,14,0.2)]">
@@ -564,7 +564,7 @@ export default function ClipThatHomePage() {
           </section>
 
           <WhyChooseUsWheel />
-          <BrandCollageSection />
+          <LandingReferralSection />
         </main>
       </div>
 

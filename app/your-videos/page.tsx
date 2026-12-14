@@ -152,15 +152,6 @@ export default function YourVideosPage() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={fetchHistory}
-              disabled={loading}
-              className="inline-flex items-center gap-2 rounded-xl bg-white/80 hover:bg-white text-[#141A12] px-3.5 py-2 text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-            >
-              <RotateCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </button>
             <Link
               href="/dashboard"
               className="btn-clipthat-blue text-xs font-semibold px-4 py-2"

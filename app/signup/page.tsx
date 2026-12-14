@@ -18,7 +18,7 @@ function SignupPageContent() {
   const { user, loading } = useAuth();
 
   const rawNext = searchParams.get('next') || '/dashboard';
-  const safeNext = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/dashboard';
+  const safeNext = rawNext === '/admin' || rawNext.startsWith('/admin?') ? rawNext : '/dashboard';
   const queryUrl = searchParams.get('url') || '';
   const refCode = searchParams.get('ref') || '';
 
@@ -52,7 +52,7 @@ function SignupPageContent() {
   }, [loading, user, safeNext, preservedUrl, router]);
 
   return (
-    <div className="sandy-auth-canvas relative h-dvh w-full overflow-hidden text-[#141A12] flex flex-col px-5 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.875rem,env(safe-area-inset-bottom))]">
+    <div className="sandy-auth-canvas relative h-dvh w-full overflow-hidden text-[#141A12] flex flex-col px-5 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(0.875rem,env(safe-area-inset-bottom))]">
       <div
         aria-hidden="true"
         className="grain-texture pointer-events-none fixed inset-x-0 top-0 h-[360px] opacity-25 z-0"
@@ -68,7 +68,7 @@ function SignupPageContent() {
         </Link>
       </div>
 
-      <main className="relative z-10 flex-1 min-h-0 w-full flex flex-col items-center justify-center pt-2 sm:pt-4">
+      <main className="relative z-10 flex-1 min-h-0 w-full flex flex-col items-center justify-center pt-5 sm:pt-6">
         <AuthFormCard
           nextPath={safeNext}
           preservedUrl={preservedUrl}

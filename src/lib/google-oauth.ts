@@ -40,7 +40,10 @@ export function resolveGoogleRedirectUri(request: Request): string {
 export function sanitizeNextPath(rawNext: string | null | undefined): string {
   if (!rawNext || typeof rawNext !== 'string') return '/dashboard';
   const trimmed = rawNext.trim();
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+  if (
+    !trimmed.startsWith('//') &&
+    (trimmed === '/dashboard' || trimmed.startsWith('/dashboard?') || trimmed.startsWith('/dashboard#'))
+  ) {
     return trimmed;
   }
   return '/dashboard';

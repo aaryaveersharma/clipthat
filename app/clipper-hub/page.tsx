@@ -115,7 +115,7 @@ export default function ClipperHubPage() {
       <main className="flex-1 mx-auto w-full max-w-[1040px] px-4 sm:px-6 pb-20 space-y-10">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* Left: Waitlist Registration Card or Confirmation */}
-          <section className="lg:col-span-7 rounded-[26px] border border-black/[0.08] bg-white p-6 sm:p-8 shadow-[0_16px_48px_rgba(16,32,68,0.08)]">
+          <section className="lg:col-span-7 rounded-[4px] border border-black/[0.08] bg-white p-6 sm:p-8 shadow-[0_16px_48px_rgba(16,32,68,0.08)]">
             {loading ? (
               <div className="py-10 flex items-center justify-center gap-2 text-sm text-[#141A12]/60">
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -311,13 +311,15 @@ export default function ClipperHubPage() {
           </section>
 
           {/* Right: Connected Numbered Steps explaining Waitlist Intake */}
-          <aside className="lg:col-span-5 rounded-[26px] border border-black/[0.08] bg-white p-6 sm:p-7 shadow-[0_14px_40px_rgba(16,32,68,0.06)] space-y-6">
+          <aside className="lg:col-span-5 rounded-[4px] border border-black/[0.08] bg-white p-6 sm:p-7 shadow-[0_14px_40px_rgba(16,32,68,0.06)] space-y-6">
             <div className="flex items-center gap-2 text-xs font-medium text-[#2B74E4]">
               <ShieldCheck className="w-4 h-4" />
               <span>How Clipper Hub Waitlist Works</span>
             </div>
 
             <ConnectedNumberedSteps
+              solidBlackSteps
+              solidBlackLine
               steps={[
                 {
                   number: 1,

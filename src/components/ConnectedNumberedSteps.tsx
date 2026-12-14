@@ -17,6 +17,8 @@ interface ConnectedNumberedStepsProps {
   animateLinesOnScroll?: boolean;
   /** Progressively turn step badges black (keeping completed steps black) as user scrolls down. */
   animateStepsOnScroll?: boolean;
+  solidBlackSteps?: boolean;
+  solidBlackLine?: boolean;
 }
 
 export function ConnectedNumberedSteps({
@@ -24,6 +26,8 @@ export function ConnectedNumberedSteps({
   className = '',
   animateLinesOnScroll = false,
   animateStepsOnScroll = false,
+  solidBlackSteps = false,
+  solidBlackLine = false,
 }: ConnectedNumberedStepsProps) {
   const listRef = useRef<HTMLOListElement | null>(null);
   const itemRefs = useRef<Array<HTMLLIElement | null>>([]);
@@ -118,7 +122,9 @@ export function ConnectedNumberedSteps({
             {!isLast && (
               <div
                 aria-hidden="true"
-                className="absolute left-[15px] top-9 bottom-0 w-[1.5px] bg-[#141A12]/14 overflow-hidden"
+                className={`absolute left-[15px] top-9 bottom-0 w-[1.5px] ${
+                  solidBlackLine ? 'bg-[#141A12]' : 'bg-[#141A12]/14'
+                } overflow-hidden`}
               >
                 {shouldTrackScroll && (
                   <div
@@ -134,7 +140,7 @@ export function ConnectedNumberedSteps({
 
             <div
               className={`relative z-10 h-8 w-8 rounded-full flex items-center justify-center shrink-0 font-mono text-xs font-semibold tabular-nums border transition-colors duration-200 ${
-                isStepActive
+                isStepActive || solidBlackSteps
                   ? 'bg-[#141A12] border-[#141A12] text-white shadow-sm'
                   : 'bg-white border-[#141A12]/22 text-[#141A12]'
               }`}

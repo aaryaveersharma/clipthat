@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
+  Mail,
   Settings,
   ShieldCheck,
   Video,
@@ -19,6 +20,7 @@ import {
 import { formatTokenCount } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { UserAvatar } from '@/src/components/UserAvatar';
+import { BrandLogo } from '@/src/components/BrandLogo';
 
 interface DashboardDrawerProps {
   open: boolean;
@@ -54,6 +56,7 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
   ];
 
   const secondaryItems = [
+    { href: 'mailto:contact@clipthat.in', label: 'Contact', icon: Mail },
     { href: '/support', label: 'Creator Guide', icon: HelpCircle },
     { href: '/settings', label: 'Account Settings', icon: Settings },
     ...(adminSession?.authenticated
@@ -77,11 +80,10 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
             onClick={onClose}
             className="inline-flex items-center py-1 hover:opacity-90 transition-opacity"
           >
-            <img
+            <BrandLogo
+              placement="workspace_menu"
               src="/assets/clipthat-logo-white.png"
               alt="ClipThat"
-              width={2172}
-              height={724}
               className="h-8 sm:h-9 w-auto object-contain block"
             />
           </Link>

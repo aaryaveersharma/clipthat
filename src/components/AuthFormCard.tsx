@@ -11,6 +11,7 @@ import {
   useAuth,
 } from '@/src/components/AuthProvider';
 import { SixDigitOtpInput } from '@/src/components/SixDigitOtpInput';
+import { BrandLogo } from '@/src/components/BrandLogo';
 
 export type AuthFormMode = 'login' | 'signup';
 
@@ -107,8 +108,8 @@ export function AuthFormCard({
   };
 
   const buildDestination = (): string => {
-    const cleanNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/dashboard';
-    if (preservedUrl && cleanNext.startsWith('/dashboard')) {
+    const cleanNext = '/dashboard';
+    if (preservedUrl) {
       savePendingUrl(preservedUrl);
       const joinChar = cleanNext.includes('?') ? '&' : '?';
       return `${cleanNext}${joinChar}url=${encodeURIComponent(preservedUrl)}`;
@@ -194,7 +195,11 @@ export function AuthFormCard({
         return;
       }
 
-      await refreshUser();
+      const authenticatedUser = await refreshUser();
+      if (!authenticatedUser) {
+        setError('Sign-in could not be confirmed. Please try again.');
+        return;
+      }
       const dest = buildDestination();
       if (onSuccess) onSuccess();
       router.push(dest);
@@ -255,7 +260,13 @@ export function AuthFormCard({
         return;
       }
 
-      await refreshUser();
+      const authenticatedUser = await refreshUser();
+      if (!authenticatedUser) {
+        setError('Your account was verified, but sign-in could not be confirmed. Please sign in again.');
+        setSignupOtpScreen(false);
+        setMode('login');
+        return;
+      }
       const dest = buildDestination();
       if (onSuccess) onSuccess();
       router.push(dest);
@@ -351,15 +362,14 @@ export function AuthFormCard({
   };
 
   return (
-    <div className="w-full max-w-[400px] h-full max-h-[650px] flex flex-col justify-between text-[#141A12]">
+    <div data-auth-form className="w-full max-w-[400px] h-full max-h-[650px] flex flex-col justify-between text-[#141A12]">
       {/* FIXED TOP SECTION — Logo, Heading, Description */}
       <div className="shrink-0 pt-1">
         <div className="flex items-center justify-between gap-3">
-          <img
+          <BrandLogo
+            placement="auth"
             src="/assets/clipthat-logo.png"
             alt="ClipThat"
-            width={2172}
-            height={724}
             className="h-8 sm:h-9 w-auto object-contain block"
           />
           {(adminPinScreen || signupOtpScreen) && (

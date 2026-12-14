@@ -18,6 +18,45 @@ body {
   -webkit-overflow-scrolling: touch;
 }
 
+html:has(.sandy-auth-canvas),
+body:has(.sandy-auth-canvas) {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.sandy-auth-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+@media (max-height: 700px) {
+  .sandy-auth-canvas {
+    padding-top: max(0.5rem, env(safe-area-inset-top));
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  }
+
+  .sandy-auth-canvas main {
+    padding-top: 0.5rem;
+  }
+
+  .sandy-auth-canvas [data-auth-form] {
+    transform: scale(0.88);
+    transform-origin: center;
+  }
+}
+
+@media (max-height: 520px) {
+  .sandy-auth-canvas [data-auth-form] {
+    transform: scale(0.72);
+  }
+}
+
 .font-display {
   font-family: var(--font-display), var(--font-sans), ui-sans-serif, system-ui, sans-serif;
 }
