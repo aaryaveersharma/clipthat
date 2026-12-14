@@ -8,7 +8,6 @@ import {
   Check,
   Coins,
   Gift,
-  ExternalLink,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -428,13 +427,6 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
             </h1>
           </div>
           <div className="flex items-center gap-2.5 shrink-0">
-            <a
-              href="/api/admin/logo-editor/open"
-              className="btn-clipthat-secondary text-xs inline-flex items-center gap-2"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              Open Website
-            </a>
             <Link href="/dashboard" className="btn-clipthat-secondary text-xs">
               Back to Dashboard
             </Link>
