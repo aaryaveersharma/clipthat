@@ -5,6 +5,7 @@ import {
   AZURE_VIDEOS_CONTAINER,
   buildGenerationBlobPath,
   downloadBlobStream,
+  generateAzureBlobSasUrl,
   getAzureBlobServiceClient,
   isAzureStorageConfigured,
 } from '@/src/lib/azure-storage';
@@ -14,11 +15,17 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
 export async function HEAD(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ jobId: string }> }
 ) {
   try {
     const { jobId } = await context.params;
+    const url = new URL(request.url);
+    const dlParam = url.searchParams.get('dl');
+    const uniqueTag = (dlParam || Date.now().toString(36).slice(-4))
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .slice(0, 8);
+
     const session = liveJobs.get(jobId);
     const savedGen = await getGenerationRecord(jobId).catch(() => null);
     const authUser = await getAuthenticatedUserProfile().catch(() => null);
@@ -26,6 +33,7 @@ export async function HEAD(
     const zipFilename = buildUniqueZipFilename({
       generationId: jobId,
       sourceTitle: session?.uploadFilename || savedGen?.youtubeUrl || null,
+      uniqueTag,
     });
 
     if (isAzureStorageConfigured()) {
@@ -62,11 +70,17 @@ export async function HEAD(
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ jobId: string }> }
 ) {
   try {
     const { jobId } = await context.params;
+    const url = new URL(request.url);
+    const dlParam = url.searchParams.get('dl');
+    const uniqueTag = (dlParam || Date.now().toString(36).slice(-4))
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .slice(0, 8);
+
     const session = liveJobs.get(jobId);
     const savedGen = await getGenerationRecord(jobId).catch(() => null);
     const authUser = await getAuthenticatedUserProfile().catch(() => null);
@@ -74,24 +88,38 @@ export async function GET(
     const zipFilename = buildUniqueZipFilename({
       generationId: jobId,
       sourceTitle: session?.uploadFilename || savedGen?.youtubeUrl || null,
+      uniqueTag,
     });
 
-    // Prefer permanent Azure Blob Storage first and stream directly with Content-Disposition: attachment
+    // Prefer permanent Azure Blob Storage first via instant 307 SAS attachment redirect
     if (isAzureStorageConfigured()) {
       const blobPath = buildGenerationBlobPath(userId, jobId, 'shorts.zip');
+      const service = getAzureBlobServiceClient();
+      const block = service?.getContainerClient(AZURE_VIDEOS_CONTAINER).getBlockBlobClient(blobPath);
+
       try {
-        const { readableStream, contentLength, contentType } = await downloadBlobStream(blobPath);
-        if (readableStream) {
-          // @ts-expect-error Node stream to web response
-          return new Response(readableStream, {
-            status: 200,
-            headers: {
-              'Content-Type': contentType || 'application/zip',
-              ...(contentLength ? { 'Content-Length': String(contentLength) } : {}),
-              'Content-Disposition': `attachment; filename="${zipFilename}"`,
-              'Cache-Control': 'private, no-store',
-            },
+        if (block && (await block.exists())) {
+          const downloadSasUrl = generateAzureBlobSasUrl(blobPath, 3600, {
+            contentDisposition: `attachment; filename="${zipFilename}"`,
+            contentType: 'application/zip',
           });
+          if (downloadSasUrl) {
+            return NextResponse.redirect(downloadSasUrl, 307);
+          }
+
+          const { readableStream, contentLength, contentType } = await downloadBlobStream(blobPath);
+          if (readableStream) {
+            // @ts-expect-error Node stream to web response
+            return new Response(readableStream, {
+              status: 200,
+              headers: {
+                'Content-Type': contentType || 'application/zip',
+                ...(contentLength ? { 'Content-Length': String(contentLength) } : {}),
+                'Content-Disposition': `attachment; filename="${zipFilename}"`,
+                'Cache-Control': 'private, no-store',
+              },
+            });
+          }
         }
       } catch {
         // Blob not uploaded yet; fall back to live worker

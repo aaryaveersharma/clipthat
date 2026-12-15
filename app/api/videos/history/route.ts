@@ -17,6 +17,7 @@ export interface GenerationFileItem {
   blobPath: string;
   duration?: number;
   downloadUrl: string;
+  proxyDownloadUrl?: string;
   previewUrl: string;
 }
 
@@ -33,6 +34,7 @@ export interface UserGenerationItem {
   zipBlobPath?: string;
   zipFileName?: string;
   zipDownloadUrl?: string;
+  zipProxyUrl?: string;
   tokensUsed?: number;
   createdAt: string;
   completedAt?: string;
@@ -56,6 +58,7 @@ export async function GET() {
     }
 
     const admin = getSupabaseAdminClient();
+    const requestUniqueTag = Date.now().toString(36).slice(-4);
     const results: UserGenerationItem[] = [];
     const seenIds = new Set<string>();
 
@@ -142,6 +145,7 @@ export async function GET() {
                 clipIndex: idx + 1,
                 originalFileName: f.file_name,
                 sourceTitle,
+                uniqueTag: requestUniqueTag,
               });
               const sasPreview = generateAzureBlobSasUrl(f.blob_path, 86400) || '';
               const sasDownload =
@@ -158,6 +162,7 @@ export async function GET() {
                 duration: f.duration,
                 previewUrl: sasPreview || `${proxyDownload}&preview=1`,
                 downloadUrl: sasDownload || proxyDownload,
+                proxyDownloadUrl: proxyDownload,
               };
             }
           );
@@ -165,6 +170,7 @@ export async function GET() {
           const uniqueZipName = buildUniqueZipFilename({
             generationId: gen.id,
             sourceTitle,
+            uniqueTag: requestUniqueTag,
           });
           const zipBlobPath =
             gen.zip_blob_path || buildGenerationBlobPath(gen.user_id, gen.id, 'shorts.zip');
@@ -173,6 +179,7 @@ export async function GET() {
               contentDisposition: `attachment; filename="${uniqueZipName}"`,
               contentType: 'application/zip',
             }) || '';
+          const zipProxyUrl = `/api/videos/${gen.id}/download?type=zip`;
 
           results.push({
             id: gen.id,
@@ -184,7 +191,8 @@ export async function GET() {
             shortsCount: gen.shorts_count || files.length,
             zipBlobPath: gen.zip_blob_path || undefined,
             zipFileName: uniqueZipName,
-            zipDownloadUrl: sasZipDownload || `/api/videos/${gen.id}/download?type=zip`,
+            zipDownloadUrl: sasZipDownload || zipProxyUrl,
+            zipProxyUrl,
             tokensUsed: gen.tokens_used,
             createdAt: gen.created_at,
             completedAt: gen.completed_at,
@@ -235,6 +243,7 @@ export async function GET() {
                 clipIndex: clipIdx,
                 originalFileName: blobFileName,
                 sourceTitle: legacyTitle,
+                uniqueTag: requestUniqueTag,
               });
               const blobPath = `users/${user.id}/generations/${job.job_id}/${blobFileName}`;
               const sasPreview = generateAzureBlobSasUrl(blobPath, 86400) || '';
@@ -252,6 +261,7 @@ export async function GET() {
                 duration: c.duration,
                 previewUrl: sasPreview || `${proxyUrl}?preview=1`,
                 downloadUrl: sasDownload || proxyUrl,
+                proxyDownloadUrl: proxyUrl,
               };
             }
           );
@@ -259,6 +269,7 @@ export async function GET() {
           const uniqueZipName = buildUniqueZipFilename({
             generationId: job.job_id,
             sourceTitle: legacyTitle,
+            uniqueTag: requestUniqueTag,
           });
           const zipBlobPath = buildGenerationBlobPath(user.id, job.job_id, 'shorts.zip');
           const sasZipDownload =
@@ -268,6 +279,7 @@ export async function GET() {
                   contentType: 'application/zip',
                 }) || ''
               : '';
+          const zipProxyUrl = isCompleted ? `/api/jobs/${job.job_id}/download/zip` : undefined;
 
           results.push({
             id: job.job_id,
@@ -282,9 +294,8 @@ export async function GET() {
               ? job.requested_shorts || 5
               : job.generated_shorts || files.length,
             zipFileName: uniqueZipName,
-            zipDownloadUrl: isCompleted
-              ? sasZipDownload || `/api/jobs/${job.job_id}/download/zip`
-              : undefined,
+            zipDownloadUrl: isCompleted ? sasZipDownload || zipProxyUrl : undefined,
+            zipProxyUrl,
             tokensUsed: job.tokens_charged_millitokens ? job.tokens_charged_millitokens / 1000 : 0,
             createdAt: job.created_at,
             completedAt: job.ready_at || job.updated_at,

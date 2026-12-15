@@ -389,6 +389,10 @@ export default function YourVideosPage() {
                           gen.zipDownloadUrl ||
                           `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`
                         }
+                        fallbackProxyUrl={
+                          gen.zipProxyUrl ||
+                          `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`
+                        }
                         filename={
                           gen.zipFileName ||
                           buildUniqueZipFilename({
@@ -495,6 +499,7 @@ export default function YourVideosPage() {
 
                           <AnimatedDownloadButton
                             url={file.downloadUrl}
+                            fallbackProxyUrl={file.proxyDownloadUrl || file.downloadUrl}
                             filename={
                               file.fileName ||
                               buildUniqueShortFilename({
@@ -521,6 +526,10 @@ export default function YourVideosPage() {
                 <AnimatedDownloadButton
                   url={
                     activeModalGen.zipDownloadUrl ||
+                    `/api/videos/${encodeURIComponent(activeModalGen.id)}/download?type=zip`
+                  }
+                  fallbackProxyUrl={
+                    activeModalGen.zipProxyUrl ||
                     `/api/videos/${encodeURIComponent(activeModalGen.id)}/download?type=zip`
                   }
                   filename={

@@ -9,6 +9,7 @@ export interface ShortClipInfo {
   size_bytes?: number;
   preview_url?: string;
   download_url?: string;
+  proxy_download_url?: string;
 }
 
 export interface SubtitleCustomization {
@@ -81,6 +82,7 @@ export interface LiveJobStatus {
   expired?: boolean;
   permanent?: boolean;
   zip_download_url?: string;
+  zip_proxy_url?: string;
   zip_filename?: string;
   source_title?: string;
   subtitle_settings?: SubtitleCustomization;

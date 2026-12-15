@@ -299,21 +299,29 @@ export function buildUniqueShortFilename(params: {
   clipIndex?: number | string;
   originalFileName?: string;
   sourceTitle?: string | null;
+  uniqueTag?: string;
 }): string {
   const shortId =
     (params.generationId || 'clip').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase() || 'clip';
   const slug = slugifyVideoTitle(params.sourceTitle);
   const idxMatch = params.originalFileName?.match(/(\d+)/);
   const idx = params.clipIndex ?? (idxMatch ? Number(idxMatch[1]) : 1);
-  return slug ? `clipthat_${slug}_${shortId}_short_${idx}.mp4` : `clipthat_${shortId}_short_${idx}.mp4`;
+  const tag = params.uniqueTag ? `_${params.uniqueTag.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)}` : '';
+  return slug
+    ? `clipthat_${slug}_${shortId}_short_${idx}${tag}.mp4`
+    : `clipthat_${shortId}_short_${idx}${tag}.mp4`;
 }
 
 export function buildUniqueZipFilename(params: {
   generationId: string;
   sourceTitle?: string | null;
+  uniqueTag?: string;
 }): string {
   const shortId =
     (params.generationId || 'clip').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase() || 'clip';
   const slug = slugifyVideoTitle(params.sourceTitle);
-  return slug ? `clipthat_${slug}_${shortId}_shorts.zip` : `clipthat_${shortId}_shorts.zip`;
+  const tag = params.uniqueTag ? `_${params.uniqueTag.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)}` : '';
+  return slug
+    ? `clipthat_${slug}_${shortId}_shorts${tag}.zip`
+    : `clipthat_${shortId}_shorts${tag}.zip`;
 }

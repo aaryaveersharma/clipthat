@@ -28,6 +28,7 @@ function buildPermanentClips(
   clips: Array<{ index: number; duration?: number; duration_sec?: number; filename?: string; title?: string; hook?: string }>,
   sourceTitle?: string | null
 ) {
+  const uniqueTag = Date.now().toString(36).slice(-4);
   return clips.map((c) => {
     const idx = c.index || 1;
     const blobPath = buildGenerationBlobPath(userId, jobId, `short_${idx}.mp4`);
@@ -35,6 +36,7 @@ function buildPermanentClips(
       generationId: jobId,
       clipIndex: idx,
       sourceTitle,
+      uniqueTag,
     });
     const sasPreview = generateAzureBlobSasUrl(blobPath, 86400) || '';
     const sasDownload =
@@ -49,21 +51,25 @@ function buildPermanentClips(
       filename: uniqueFilename,
       preview_url: sasPreview || `${proxyUrl}?preview=1`,
       download_url: sasDownload || proxyUrl,
+      proxy_download_url: proxyUrl,
     };
   });
 }
 
 function buildPermanentZip(userId: string, jobId: string, sourceTitle?: string | null) {
-  const uniqueZipName = buildUniqueZipFilename({ generationId: jobId, sourceTitle });
+  const uniqueTag = Date.now().toString(36).slice(-4);
+  const uniqueZipName = buildUniqueZipFilename({ generationId: jobId, sourceTitle, uniqueTag });
   const zipBlobPath = buildGenerationBlobPath(userId, jobId, 'shorts.zip');
   const sasZip =
     generateAzureBlobSasUrl(zipBlobPath, 86400, {
       contentDisposition: `attachment; filename="${uniqueZipName}"`,
       contentType: 'application/zip',
     }) || '';
+  const zipProxyUrl = `/api/jobs/${jobId}/download/zip`;
   return {
     zip_filename: uniqueZipName,
-    zip_download_url: sasZip || `/api/jobs/${jobId}/download/zip`,
+    zip_download_url: sasZip || zipProxyUrl,
+    zip_proxy_url: zipProxyUrl,
   };
 }
 

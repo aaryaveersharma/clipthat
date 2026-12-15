@@ -204,6 +204,10 @@ export default function GenerateJobPage() {
                       job.zip_download_url ||
                       `/api/jobs/${encodeURIComponent(jobId)}/download/zip`
                     }
+                    fallbackProxyUrl={
+                      job.zip_proxy_url ||
+                      `/api/jobs/${encodeURIComponent(jobId)}/download/zip`
+                    }
                     filename={
                       job.zip_filename ||
                       buildUniqueZipFilename({
@@ -264,6 +268,10 @@ export default function GenerateJobPage() {
                       <AnimatedDownloadButton
                         url={
                           clip.download_url ||
+                          `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`
+                        }
+                        fallbackProxyUrl={
+                          clip.proxy_download_url ||
                           `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`
                         }
                         filename={

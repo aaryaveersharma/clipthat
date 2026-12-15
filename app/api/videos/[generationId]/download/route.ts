@@ -64,13 +64,18 @@ async function resolveAuthorizedBlob(request: Request, generationId: string) {
 
   const rawFileName = (fileParam || 'short_1.mp4').replace(/[^a-zA-Z0-9._-]/g, '');
   const blobFileName = isZip ? 'shorts.zip' : rawFileName;
+  const dlParam = url.searchParams.get('dl');
+  const uniqueTag = (dlParam || Date.now().toString(36).slice(-4))
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(0, 8);
 
   const safeName = isZip
-    ? buildUniqueZipFilename({ generationId, sourceTitle })
+    ? buildUniqueZipFilename({ generationId, sourceTitle, uniqueTag })
     : buildUniqueShortFilename({
         generationId,
         originalFileName: rawFileName,
         sourceTitle,
+        uniqueTag,
       });
 
   const blobPath =
@@ -129,15 +134,32 @@ export async function GET(
     const resolved = await resolveAuthorizedBlob(request, generationId);
     if ('errorResponse' in resolved) return resolved.errorResponse;
 
-    // Preview mode uses SAS redirect for native browser video seeking
-    if (resolved.isPreview && !resolved.isZip) {
-      const sasUrl = generateAzureBlobSasUrl(resolved.blobPath, 3600);
-      if (sasUrl) {
-        return NextResponse.redirect(sasUrl, 307);
+    const service = getAzureBlobServiceClient();
+    if (service) {
+      const container = service.getContainerClient(AZURE_VIDEOS_CONTAINER);
+      const blockBlob = container.getBlockBlobClient(resolved.blobPath);
+      const exists = await blockBlob.exists();
+      if (!exists) {
+        return NextResponse.json({ error: 'Video file not found in storage.' }, { status: 404 });
+      }
+
+      if (resolved.isPreview && !resolved.isZip) {
+        const previewSasUrl = generateAzureBlobSasUrl(resolved.blobPath, 3600);
+        if (previewSasUrl) {
+          return NextResponse.redirect(previewSasUrl, 307);
+        }
+      } else {
+        const downloadSasUrl = generateAzureBlobSasUrl(resolved.blobPath, 3600, {
+          contentDisposition: `attachment; filename="${resolved.safeName}"`,
+          contentType: resolved.isZip ? 'application/zip' : 'video/mp4',
+        });
+        if (downloadSasUrl) {
+          return NextResponse.redirect(downloadSasUrl, 307);
+        }
       }
     }
 
-    // Download mode ALWAYS streams directly from private Azure Blob Storage with attachment headers
+    // Fallback stream from private Azure Blob Storage with attachment headers
     const { readableStream, contentLength, contentType } = await downloadBlobStream(resolved.blobPath);
     if (!readableStream) {
       return NextResponse.json({ error: 'Video file not found in storage.' }, { status: 404 });

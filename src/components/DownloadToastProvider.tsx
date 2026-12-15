@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, Check, CheckCircle2, X } from 'lucide-react';
 
@@ -100,13 +100,26 @@ export function useDownloadToast(): DownloadToastContextValue {
   return useContext(DownloadToastContext);
 }
 
-const activeDownloads = new Set<string>();
+const downloadedInitialUrls = new Set<string>();
+let globalDlCounter = 0;
 
-/**
- * Triggers a browser attachment download SYNCHRONOUSLY inside the click handler
- * with zero preflight HEAD round-trip so mobile & desktop browsers start the
- * download immediately while preserving transient user activation.
- */
+function makeFreshDownloadTag(): string {
+  globalDlCounter = (globalDlCounter + 1) % 1296;
+  return `${Date.now().toString(36).slice(-4)}${globalDlCounter.toString(36).padStart(2, '0')}`;
+}
+
+function appendUniqueParam(rawUrl: string, tag: string): string {
+  if (!rawUrl || !rawUrl.startsWith('/')) return rawUrl;
+  const join = rawUrl.includes('?') ? '&' : '?';
+  return `${rawUrl}${join}dl=${encodeURIComponent(tag)}`;
+}
+
+function appendUniqueFilenameSuffix(rawFilename: string, tag: string): string {
+  const dotIdx = rawFilename.lastIndexOf('.');
+  if (dotIdx === -1) return `${rawFilename}_${tag}`;
+  return `${rawFilename.slice(0, dotIdx)}_${tag}${rawFilename.slice(dotIdx)}`;
+}
+
 export function triggerClipThatDownload(params: {
   url: string;
   filename: string;
@@ -119,17 +132,10 @@ export function triggerClipThatDownload(params: {
     return false;
   }
 
-  const dedupeKey = `${url}::${filename}`;
-  if (activeDownloads.has(dedupeKey)) {
-    return false;
-  }
-
-  activeDownloads.add(dedupeKey);
   try {
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = filename;
-    anchor.rel = 'noopener';
     anchor.style.display = 'none';
     document.body.appendChild(anchor);
     anchor.click();
@@ -142,15 +148,12 @@ export function triggerClipThatDownload(params: {
   } catch {
     showErrorToast?.('Unable to start download. Please try again.');
     return false;
-  } finally {
-    window.setTimeout(() => {
-      activeDownloads.delete(dedupeKey);
-    }, 650);
   }
 }
 
 interface AnimatedDownloadButtonProps {
   url: string;
+  fallbackProxyUrl?: string;
   filename: string;
   label?: string;
   confirmedLabel?: string;
@@ -164,6 +167,7 @@ interface AnimatedDownloadButtonProps {
 
 export function AnimatedDownloadButton({
   url,
+  fallbackProxyUrl,
   filename,
   label,
   confirmedLabel = 'Downloading',
@@ -176,9 +180,24 @@ export function AnimatedDownloadButton({
 }: AnimatedDownloadButtonProps) {
   const { showDownloadToast, showErrorToast } = useDownloadToast();
   const [confirmed, setConfirmed] = useState(false);
+  const [clickSeq, setClickSeq] = useState(() => (url && downloadedInitialUrls.has(url) ? 1 : 0));
+  const [nextTag, setNextTag] = useState(() =>
+    url && downloadedInitialUrls.has(url) ? makeFreshDownloadTag() : ''
+  );
+  const [useIframeTarget, setUseIframeTarget] = useState(false);
+
   const timerRef = useRef<number | null>(null);
+  const lastClickMsRef = useRef<number>(0);
+  const rawId = useId();
+  const frameName = `clipthat_dl_${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   useEffect(() => {
+    // Non-iOS browsers reliably trigger attachment downloads inside isolated hidden iframes
+    // so multiple concurrent Short downloads never cancel each other on _self.
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const isIOS = /iP(hone|ad|od)/i.test(ua);
+    setUseIframeTarget(!isIOS);
+
     return () => {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
@@ -186,16 +205,37 @@ export function AnimatedDownloadButton({
     };
   }, []);
 
-  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    const started = triggerClipThatDownload({
-      url,
-      filename,
-      showDownloadToast,
-      showErrorToast,
-    });
-    if (!started && !confirmed) return;
+  // First click uses instant pre-signed Azure SAS URL (`url`).
+  // Any repeat click on the same button (or across reopened modals) switches to `fallbackProxyUrl`
+  // with a fresh `dl` tag so Android/Desktop Chrome never shows a "Download file again?" popup.
+  const activeUrl =
+    clickSeq > 0 && fallbackProxyUrl && nextTag
+      ? appendUniqueParam(fallbackProxyUrl, nextTag)
+      : url;
+  const activeFilename =
+    clickSeq > 0 && nextTag ? appendUniqueFilenameSuffix(filename, nextTag) : filename;
 
+  const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    e.stopPropagation();
+
+    if (!activeUrl) {
+      e.preventDefault();
+      showErrorToast('Download link is not available yet.');
+      return;
+    }
+
+    const now = Date.now();
+    if (now - lastClickMsRef.current < 450) {
+      e.preventDefault();
+      return;
+    }
+    lastClickMsRef.current = now;
+
+    if (url) {
+      downloadedInitialUrls.add(url);
+    }
+
+    showDownloadToast('Your video is downloading');
     setConfirmed(true);
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
@@ -204,6 +244,12 @@ export function AnimatedDownloadButton({
       setConfirmed(false);
       timerRef.current = null;
     }, 2200);
+
+    // Advance tag AFTER native <a> click starts so subsequent repeat clicks get a brand-new filename
+    window.setTimeout(() => {
+      setNextTag(makeFreshDownloadTag());
+      setClickSeq((c) => c + 1);
+    }, 220);
   };
 
   const defaultConfirmedStyle = iconOnly
@@ -211,51 +257,64 @@ export function AnimatedDownloadButton({
     : '!bg-emerald-600 !text-white !border-emerald-500 shadow-[0_8px_22px_rgba(16,185,129,0.3)]';
 
   return (
-    <motion.button
-      type="button"
-      onClick={handleClick}
-      whileTap={{ scale: 0.96 }}
-      title={title || label}
-      aria-label={ariaLabel || title || label}
-      className={`${className} relative overflow-hidden transition-all duration-200 cursor-pointer ${
-        confirmed ? confirmedClassName || defaultConfirmedStyle : ''
-      }`}
-    >
-      <AnimatePresence mode="wait" initial={false}>
-        {confirmed ? (
-          <motion.span
-            key="confirmed"
-            initial={{ opacity: 0, scale: 0.65 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.85 }}
-            transition={{ type: 'spring', stiffness: 460, damping: 24 }}
-            className="inline-flex items-center justify-center gap-1.5"
-          >
-            <span
-              className={`inline-flex items-center justify-center rounded-full ${
-                iconOnly
-                  ? 'text-emerald-400'
-                  : 'w-4 h-4 bg-white text-emerald-600 shadow-xs'
-              }`}
+    <>
+      {useIframeTarget && (
+        <iframe
+          name={frameName}
+          title="Download helper"
+          aria-hidden="true"
+          tabIndex={-1}
+          className="fixed -left-[9999px] top-0 w-px h-px border-0 pointer-events-none opacity-0"
+        />
+      )}
+      <motion.a
+        href={activeUrl || '#'}
+        download={activeFilename}
+        target={useIframeTarget ? frameName : undefined}
+        onClick={handleClick}
+        whileTap={{ scale: 0.96 }}
+        title={title || label}
+        aria-label={ariaLabel || title || label}
+        className={`${className} relative overflow-hidden transition-all duration-200 cursor-pointer no-underline ${
+          confirmed ? confirmedClassName || defaultConfirmedStyle : ''
+        }`}
+      >
+        <AnimatePresence mode="wait" initial={false}>
+          {confirmed ? (
+            <motion.span
+              key="confirmed"
+              initial={{ opacity: 0, scale: 0.65 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.85 }}
+              transition={{ type: 'spring', stiffness: 460, damping: 24 }}
+              className="inline-flex items-center justify-center gap-1.5"
             >
-              <Check className={iconOnly ? 'w-4 h-4 stroke-[2.75]' : 'w-3 h-3 stroke-[3]'} />
-            </span>
-            {!iconOnly && <span>{confirmedLabel}</span>}
-          </motion.span>
-        ) : (
-          <motion.span
-            key="idle"
-            initial={{ opacity: 0, scale: 0.92 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.92 }}
-            transition={{ duration: 0.14 }}
-            className="inline-flex items-center justify-center gap-1.5"
-          >
-            {icon}
-            {!iconOnly && label && <span>{label}</span>}
-          </motion.span>
-        )}
-      </AnimatePresence>
-    </motion.button>
+              <span
+                className={`inline-flex items-center justify-center rounded-full ${
+                  iconOnly
+                    ? 'text-emerald-400'
+                    : 'w-4 h-4 bg-white text-emerald-600 shadow-xs'
+                }`}
+              >
+                <Check className={iconOnly ? 'w-4 h-4 stroke-[2.75]' : 'w-3 h-3 stroke-[3]'} />
+              </span>
+              {!iconOnly && <span>{confirmedLabel}</span>}
+            </motion.span>
+          ) : (
+            <motion.span
+              key="idle"
+              initial={{ opacity: 0, scale: 0.92 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.92 }}
+              transition={{ duration: 0.14 }}
+              className="inline-flex items-center justify-center gap-1.5"
+            >
+              {icon}
+              {!iconOnly && label && <span>{label}</span>}
+            </motion.span>
+          )}
+        </AnimatePresence>
+      </motion.a>
+    </>
   );
 }

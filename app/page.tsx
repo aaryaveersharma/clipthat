@@ -285,13 +285,6 @@ export default function ClipThatHomePage() {
                         <span>{user ? 'Open Dashboard' : 'Get Started / Sign In'}</span>
                         <ArrowUp className="w-4 h-4 rotate-45" />
                       </Link>
-                      <Link
-                        href="/referral"
-                        onClick={() => setMenuOpen(false)}
-                        className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors min-h-[44px] flex items-center"
-                      >
-                        Refer &amp; Earn
-                      </Link>
                       <button
                         type="button"
                         onClick={() => {
@@ -321,7 +314,7 @@ export default function ClipThatHomePage() {
                         onClick={() => scrollToSection('refer-and-earn')}
                         className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/80 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer min-h-[44px]"
                       >
-                        Refer &amp; Earn · Overview
+                        Refer &amp; Earn
                       </button>
                     </div>
                   </motion.div>
