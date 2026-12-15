@@ -20,7 +20,7 @@ import {
 import { formatTokenCount } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { UserAvatar } from '@/src/components/UserAvatar';
-import { EditableLogo } from '@/src/components/EditableLogo';
+import { BrandLogo } from '@/src/components/BrandLogo';
 
 interface DashboardDrawerProps {
   open: boolean;
@@ -80,12 +80,10 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
             onClick={onClose}
             className="inline-flex items-center py-1 hover:opacity-90 transition-opacity"
           >
-            <EditableLogo
-              placement="drawer-white"
-              defaultSrc="/assets/clipthat-logo-white.png"
+            <BrandLogo
+              placement="workspace_menu"
+              src="/assets/clipthat-logo-white.png"
               alt="ClipThat"
-              width={2172}
-              height={724}
               className="h-8 sm:h-9 w-auto object-contain block"
             />
           </Link>

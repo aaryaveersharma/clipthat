@@ -11,7 +11,7 @@ import {
   useAuth,
 } from '@/src/components/AuthProvider';
 import { SixDigitOtpInput } from '@/src/components/SixDigitOtpInput';
-import { EditableLogo } from '@/src/components/EditableLogo';
+import { BrandLogo } from '@/src/components/BrandLogo';
 
 export type AuthFormMode = 'login' | 'signup';
 
@@ -365,12 +365,10 @@ export function AuthFormCard({
       {/* FIXED TOP SECTION — Logo, Heading, Description */}
       <div className="shrink-0 pt-2">
         <div className="flex items-center justify-between gap-3">
-          <EditableLogo
-            placement="auth-logo"
-            defaultSrc="/assets/clipthat-logo.png"
+          <BrandLogo
+            placement="auth"
+            src="/assets/clipthat-logo.png"
             alt="ClipThat"
-            width={2172}
-            height={724}
             className="h-8 sm:h-9 w-auto object-contain block"
           />
           {(adminPinScreen || signupOtpScreen) && (

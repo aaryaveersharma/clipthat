@@ -6,7 +6,7 @@ import { Coins, Menu } from 'lucide-react';
 import { formatTokenCount } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { UserAvatar } from '@/src/components/UserAvatar';
-import { EditableLogo } from '@/src/components/EditableLogo';
+import { BrandLogo } from '@/src/components/BrandLogo';
 import { useNavbarScrollVisibility } from '@/src/hooks/useNavbarScrollVisibility';
 
 interface WorkspaceHeaderProps {
@@ -45,12 +45,10 @@ export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHea
             href={user ? '/dashboard' : '/'}
             className="inline-flex items-center py-1 transition-opacity hover:opacity-90 shrink-0"
           >
-            <EditableLogo
-              placement="workspace-header-white"
-              defaultSrc="/assets/clipthat-logo-white.png"
+            <BrandLogo
+              placement="workspace_header"
+              src="/assets/clipthat-logo-white.png"
               alt="ClipThat"
-              width={2172}
-              height={724}
               className="h-9 sm:h-10 w-auto object-contain block"
             />
           </Link>

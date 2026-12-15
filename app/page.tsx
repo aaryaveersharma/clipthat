@@ -24,7 +24,7 @@ import { savePendingUrl, useAuth } from '@/src/components/AuthProvider';
 import { WhyChooseUsWheel } from '@/src/components/WhyChooseUsWheel';
 import { LandingReferSection } from '@/src/components/LandingReferSection';
 import { RevealFooter } from '@/src/components/RevealFooter';
-import { EditableLogo } from '@/src/components/EditableLogo';
+import { BrandLogo } from '@/src/components/BrandLogo';
 import { useNavbarScrollVisibility } from '@/src/hooks/useNavbarScrollVisibility';
 import {
   formatVideoDuration,
@@ -230,12 +230,10 @@ export default function ClipThatHomePage() {
                 aria-label="ClipThat Home"
                 className="flex items-center py-1 pl-0.5 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#141A12]/30 rounded-lg"
               >
-                <EditableLogo
-                  placement="landing-header"
-                  defaultSrc="/assets/clipthat-logo.png"
+                <BrandLogo
+                  placement="landing_navbar"
+                  src="/assets/clipthat-logo.png"
                   alt="ClipThat"
-                  width={2172}
-                  height={724}
                   className="h-8 sm:h-9 w-auto object-contain block"
                 />
               </button>
