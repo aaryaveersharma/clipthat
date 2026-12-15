@@ -9,6 +9,7 @@ import {
   getAzureBlobServiceClient,
   isAzureStorageConfigured,
 } from '@/src/lib/azure-storage';
+import { buildUniqueShortFilename } from '@/src/shared/clipthat-config';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -27,6 +28,11 @@ export async function HEAD(
     const session = liveJobs.get(jobId);
     const savedGen = await getGenerationRecord(jobId).catch(() => null);
     const authUser = await getAuthenticatedUserProfile().catch(() => null);
+    const downloadFilename = buildUniqueShortFilename({
+      generationId: jobId,
+      clipIndex: idxNum,
+      sourceTitle: session?.uploadFilename || savedGen?.youtubeUrl || null,
+    });
 
     if (isAzureStorageConfigured()) {
       const userId = session?.userId || savedGen?.userId || authUser?.id || 'anonymous';
@@ -40,7 +46,7 @@ export async function HEAD(
           headers: {
             'Content-Type': props.contentType || 'video/mp4',
             ...(props.contentLength ? { 'Content-Length': String(props.contentLength) } : {}),
-            'Content-Disposition': `attachment; filename="short_${idxNum}.mp4"`,
+            'Content-Disposition': `attachment; filename="${downloadFilename}"`,
           },
         });
       }
@@ -51,7 +57,7 @@ export async function HEAD(
         status: 200,
         headers: {
           'Content-Type': 'video/mp4',
-          'Content-Disposition': `attachment; filename="short_${idxNum}.mp4"`,
+          'Content-Disposition': `attachment; filename="${downloadFilename}"`,
         },
       });
     }
@@ -76,14 +82,19 @@ export async function GET(
     const url = new URL(request.url);
     const isPreview = url.searchParams.get('preview') === '1';
     const fileName = `short_${idxNum}.mp4`;
-    const disposition = isPreview
-      ? `inline; filename="${fileName}"`
-      : `attachment; filename="${fileName}"`;
 
     const session = liveJobs.get(jobId);
     const savedGen = await getGenerationRecord(jobId).catch(() => null);
     const authUser = await getAuthenticatedUserProfile().catch(() => null);
     const userId = session?.userId || savedGen?.userId || authUser?.id || 'anonymous';
+    const downloadFilename = buildUniqueShortFilename({
+      generationId: jobId,
+      clipIndex: idxNum,
+      sourceTitle: session?.uploadFilename || savedGen?.youtubeUrl || null,
+    });
+    const disposition = isPreview
+      ? `inline; filename="${downloadFilename}"`
+      : `attachment; filename="${downloadFilename}"`;
 
     // Prefer permanent Azure Blob Storage first once uploaded
     if (isAzureStorageConfigured()) {

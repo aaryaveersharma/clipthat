@@ -24,6 +24,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  buildUniqueShortFilename,
+  buildUniqueZipFilename,
   formatTokenCount,
   GENERATION_STAGE_ORDER,
   mapPipelineStageToStepIndex,
@@ -31,7 +33,7 @@ import {
 } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
-import { triggerClipThatDownload, useDownloadToast } from '@/src/components/DownloadToastProvider';
+import { AnimatedDownloadButton } from '@/src/components/DownloadToastProvider';
 import type { LiveJobStatus } from '@/src/shared/types';
 
 function renderStageIcon(id: string) {
@@ -62,7 +64,6 @@ export default function GenerateJobPage() {
   const jobId = params?.jobId || '';
   const router = useRouter();
   const { user, loading, refreshUser } = useAuth();
-  const { showDownloadToast, showErrorToast } = useDownloadToast();
 
   const [job, setJob] = useState<LiveJobStatus | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -198,21 +199,23 @@ export default function GenerateJobPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void triggerClipThatDownload({
-                        url: `/api/jobs/${encodeURIComponent(jobId)}/download/zip`,
-                        filename: `clipthat_shorts_${jobId.slice(0, 8)}.zip`,
-                        showDownloadToast,
-                        showErrorToast,
+                  <AnimatedDownloadButton
+                    url={
+                      job.zip_download_url ||
+                      `/api/jobs/${encodeURIComponent(jobId)}/download/zip`
+                    }
+                    filename={
+                      job.zip_filename ||
+                      buildUniqueZipFilename({
+                        generationId: jobId,
+                        sourceTitle: job.source_title,
                       })
                     }
-                    className="btn-clipthat-black text-sm cursor-pointer"
-                  >
-                    <FileArchive className="w-4 h-4" />
-                    <span>Download All Shorts (.zip)</span>
-                  </button>
+                    label="Download All Shorts (.zip)"
+                    confirmedLabel="Downloading ZIP"
+                    icon={<FileArchive className="w-4 h-4" />}
+                    className="btn-clipthat-black text-sm"
+                  />
                   <Link href="/your-videos" className="btn-clipthat-secondary text-sm">
                     Your Videos
                   </Link>
@@ -258,23 +261,24 @@ export default function GenerateJobPage() {
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void triggerClipThatDownload({
-                            url:
-                              clip.download_url ||
-                              `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`,
-                            filename: clip.filename || `short_${clip.index}.mp4`,
-                            showDownloadToast,
-                            showErrorToast,
+                      <AnimatedDownloadButton
+                        url={
+                          clip.download_url ||
+                          `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`
+                        }
+                        filename={
+                          clip.filename ||
+                          buildUniqueShortFilename({
+                            generationId: jobId,
+                            clipIndex: clip.index,
+                            sourceTitle: job.source_title,
                           })
                         }
-                        className="btn-clipthat-black w-full text-xs cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Download MP4</span>
-                      </button>
+                        label="Download MP4"
+                        confirmedLabel="Downloading"
+                        icon={<Download className="w-3.5 h-3.5" />}
+                        className="btn-clipthat-black w-full text-xs"
+                      />
                     </div>
                   </div>
                 ))}

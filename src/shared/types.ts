@@ -80,6 +80,9 @@ export interface LiveJobStatus {
   expires_at_ms?: number | null;
   expired?: boolean;
   permanent?: boolean;
+  zip_download_url?: string;
+  zip_filename?: string;
+  source_title?: string;
   subtitle_settings?: SubtitleCustomization;
 }
 

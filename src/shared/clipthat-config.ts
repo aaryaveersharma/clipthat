@@ -241,7 +241,7 @@ export const GENERATION_STAGE_ORDER = [
   {
     id: 'ready',
     title: 'Video Generation Complete',
-    description: 'All vertical Shorts are ready inside your 5-minute window.',
+    description: 'All vertical Shorts are permanently saved and ready to download.',
   },
 ] as const;
 
@@ -276,4 +276,44 @@ export function mapPipelineStageToStepIndex(stage: string): number {
     default:
       return 0;
   }
+}
+
+export function slugifyVideoTitle(title?: string | null, maxLen = 28): string {
+  if (!title) return '';
+  const cleaned = title
+    .replace(/^Upload:\s*/i, '')
+    .replace(/\.[^/.]+$/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, maxLen)
+    .replace(/_+$/g, '');
+  if (!cleaned || cleaned === 'youtube_video' || cleaned === 'untitled_video') {
+    return '';
+  }
+  return cleaned;
+}
+
+export function buildUniqueShortFilename(params: {
+  generationId: string;
+  clipIndex?: number | string;
+  originalFileName?: string;
+  sourceTitle?: string | null;
+}): string {
+  const shortId =
+    (params.generationId || 'clip').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase() || 'clip';
+  const slug = slugifyVideoTitle(params.sourceTitle);
+  const idxMatch = params.originalFileName?.match(/(\d+)/);
+  const idx = params.clipIndex ?? (idxMatch ? Number(idxMatch[1]) : 1);
+  return slug ? `clipthat_${slug}_${shortId}_short_${idx}.mp4` : `clipthat_${shortId}_short_${idx}.mp4`;
+}
+
+export function buildUniqueZipFilename(params: {
+  generationId: string;
+  sourceTitle?: string | null;
+}): string {
+  const shortId =
+    (params.generationId || 'clip').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase() || 'clip';
+  const slug = slugifyVideoTitle(params.sourceTitle);
+  return slug ? `clipthat_${slug}_${shortId}_shorts.zip` : `clipthat_${shortId}_shorts.zip`;
 }

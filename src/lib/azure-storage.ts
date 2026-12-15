@@ -113,7 +113,11 @@ export async function uploadStreamToAzure(
  */
 export function generateAzureBlobSasUrl(
   blobPath: string,
-  expiresInSeconds: number = 3600
+  expiresInSeconds: number = 3600,
+  options?: {
+    contentDisposition?: string;
+    contentType?: string;
+  }
 ): string | null {
   const connStr = process.env.AZURE_STORAGE_CONNECTION_STRING;
   if (!connStr) return null;
@@ -144,6 +148,8 @@ export function generateAzureBlobSasUrl(
         startsOn,
         expiresOn,
         protocol: 'https' as any,
+        ...(options?.contentDisposition ? { contentDisposition: options.contentDisposition } : {}),
+        ...(options?.contentType ? { contentType: options.contentType } : {}),
       },
       sharedKeyCredential
     ).toString();

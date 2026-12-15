@@ -78,7 +78,7 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
           <Link
             href="/"
             onClick={onClose}
-            className="inline-flex items-center py-1 hover:opacity-90 transition-opacity"
+            className="relative z-10 inline-flex items-center py-1 hover:opacity-90 transition-opacity"
           >
             <BrandLogo
               placement="workspace_menu"
@@ -92,9 +92,9 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
             type="button"
             onClick={onClose}
             aria-label="Close navigation menu"
-            className="h-9 w-9 rounded-xl text-neutral-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer"
+            className="relative z-20 h-9 w-9 rounded-xl text-neutral-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4 pointer-events-none" />
           </button>
         </div>
 

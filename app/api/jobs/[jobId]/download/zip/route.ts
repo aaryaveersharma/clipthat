@@ -8,6 +8,7 @@ import {
   getAzureBlobServiceClient,
   isAzureStorageConfigured,
 } from '@/src/lib/azure-storage';
+import { buildUniqueZipFilename } from '@/src/shared/clipthat-config';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -22,7 +23,10 @@ export async function HEAD(
     const savedGen = await getGenerationRecord(jobId).catch(() => null);
     const authUser = await getAuthenticatedUserProfile().catch(() => null);
     const userId = session?.userId || savedGen?.userId || authUser?.id || 'anonymous';
-    const zipFilename = `clipthat_shorts_${jobId.slice(0, 8)}.zip`;
+    const zipFilename = buildUniqueZipFilename({
+      generationId: jobId,
+      sourceTitle: session?.uploadFilename || savedGen?.youtubeUrl || null,
+    });
 
     if (isAzureStorageConfigured()) {
       const blobPath = buildGenerationBlobPath(userId, jobId, 'shorts.zip');
@@ -67,7 +71,10 @@ export async function GET(
     const savedGen = await getGenerationRecord(jobId).catch(() => null);
     const authUser = await getAuthenticatedUserProfile().catch(() => null);
     const userId = session?.userId || savedGen?.userId || authUser?.id || 'anonymous';
-    const zipFilename = `clipthat_shorts_${jobId.slice(0, 8)}.zip`;
+    const zipFilename = buildUniqueZipFilename({
+      generationId: jobId,
+      sourceTitle: session?.uploadFilename || savedGen?.youtubeUrl || null,
+    });
 
     // Prefer permanent Azure Blob Storage first and stream directly with Content-Disposition: attachment
     if (isAzureStorageConfigured()) {

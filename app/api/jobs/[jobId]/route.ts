@@ -16,7 +16,8 @@ import {
   syncCookiesIfNeeded,
 } from '@/src/lib/clipforge-aws';
 import { ensureOutputsIngested } from '@/src/lib/azure-ingestion';
-import { generateAzureBlobSasUrl } from '@/src/lib/azure-storage';
+import { buildGenerationBlobPath, generateAzureBlobSasUrl } from '@/src/lib/azure-storage';
+import { buildUniqueShortFilename, buildUniqueZipFilename } from '@/src/shared/clipthat-config';
 import type { LiveJobStatus } from '@/src/shared/types';
 
 export const dynamic = 'force-dynamic';
@@ -24,20 +25,46 @@ export const dynamic = 'force-dynamic';
 function buildPermanentClips(
   userId: string,
   jobId: string,
-  clips: Array<{ index: number; duration?: number; duration_sec?: number; filename?: string; title?: string; hook?: string }>
+  clips: Array<{ index: number; duration?: number; duration_sec?: number; filename?: string; title?: string; hook?: string }>,
+  sourceTitle?: string | null
 ) {
   return clips.map((c) => {
     const idx = c.index || 1;
-    const blobPath = `users/${userId}/generations/${jobId}/short_${idx}.mp4`;
-    const sas = generateAzureBlobSasUrl(blobPath, 86400) || '';
-    const downloadUrl = `/api/jobs/${jobId}/download/clip/${idx}`;
+    const blobPath = buildGenerationBlobPath(userId, jobId, `short_${idx}.mp4`);
+    const uniqueFilename = buildUniqueShortFilename({
+      generationId: jobId,
+      clipIndex: idx,
+      sourceTitle,
+    });
+    const sasPreview = generateAzureBlobSasUrl(blobPath, 86400) || '';
+    const sasDownload =
+      generateAzureBlobSasUrl(blobPath, 86400, {
+        contentDisposition: `attachment; filename="${uniqueFilename}"`,
+        contentType: 'video/mp4',
+      }) || '';
+    const proxyUrl = `/api/jobs/${jobId}/download/clip/${idx}`;
     return {
       ...c,
       index: idx,
-      preview_url: sas || `${downloadUrl}?preview=1`,
-      download_url: downloadUrl,
+      filename: uniqueFilename,
+      preview_url: sasPreview || `${proxyUrl}?preview=1`,
+      download_url: sasDownload || proxyUrl,
     };
   });
+}
+
+function buildPermanentZip(userId: string, jobId: string, sourceTitle?: string | null) {
+  const uniqueZipName = buildUniqueZipFilename({ generationId: jobId, sourceTitle });
+  const zipBlobPath = buildGenerationBlobPath(userId, jobId, 'shorts.zip');
+  const sasZip =
+    generateAzureBlobSasUrl(zipBlobPath, 86400, {
+      contentDisposition: `attachment; filename="${uniqueZipName}"`,
+      contentType: 'application/zip',
+    }) || '';
+  return {
+    zip_filename: uniqueZipName,
+    zip_download_url: sasZip || `/api/jobs/${jobId}/download/zip`,
+  };
 }
 
 export async function GET(
@@ -62,7 +89,9 @@ export async function GET(
         // Completed permanent Azure generation
         if (savedGen.status === 'completed' || savedGen.stage === 'ready') {
           const userId = savedGen.userId || authUser?.id || '';
-          const clips = buildPermanentClips(userId, jobId, savedGen.clips || []);
+          const sourceTitle = savedGen.youtubeUrl || null;
+          const clips = buildPermanentClips(userId, jobId, savedGen.clips || [], sourceTitle);
+          const zipMeta = buildPermanentZip(userId, jobId, sourceTitle);
 
           return NextResponse.json({
             job_id: jobId,
@@ -75,6 +104,8 @@ export async function GET(
             generated_shorts: savedGen.generatedShorts || clips.length,
             clips,
             zip_ready: true,
+            ...zipMeta,
+            source_title: sourceTitle || undefined,
             wiped: false,
             expired: false,
             permanent: true,
@@ -287,7 +318,9 @@ export async function GET(
         }
 
         const userId = session.userId || authUser?.id || '';
-        const clips = buildPermanentClips(userId, jobId, data.clips || []);
+        const sourceTitle = session.uploadFilename || savedGen?.youtubeUrl || null;
+        const clips = buildPermanentClips(userId, jobId, data.clips || [], sourceTitle);
+        const zipMeta = buildPermanentZip(userId, jobId, sourceTitle);
 
         return NextResponse.json({
           ...data,
@@ -295,6 +328,8 @@ export async function GET(
           status: 'completed',
           clips,
           zip_ready: true,
+          ...zipMeta,
+          source_title: sourceTitle || undefined,
           wiped: false,
           expired: false,
           permanent: true,
@@ -349,7 +384,9 @@ export async function GET(
         if (session.stage === 'ready' || session.azureIngested) {
           const userId = session.userId || authUser?.id || '';
           const freshGen = await getGenerationRecord(jobId).catch(() => savedGen);
-          const clips = buildPermanentClips(userId, jobId, freshGen?.clips || []);
+          const sourceTitle = session.uploadFilename || freshGen?.youtubeUrl || null;
+          const clips = buildPermanentClips(userId, jobId, freshGen?.clips || [], sourceTitle);
+          const zipMeta = buildPermanentZip(userId, jobId, sourceTitle);
 
           liveJobs.delete(jobId);
           return NextResponse.json({
@@ -358,6 +395,8 @@ export async function GET(
             status: 'completed',
             clips,
             zip_ready: true,
+            ...zipMeta,
+            source_title: sourceTitle || undefined,
             message: 'Outputs permanently stored in Azure Blob Storage.',
             wiped: false,
             expired: false,

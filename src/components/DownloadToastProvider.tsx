@@ -1,7 +1,8 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { AlertCircle, Check, CheckCircle2, X } from 'lucide-react';
 
 interface ToastState {
   id: number;
@@ -101,45 +102,32 @@ export function useDownloadToast(): DownloadToastContextValue {
 
 const activeDownloads = new Set<string>();
 
-export async function triggerClipThatDownload(params: {
+/**
+ * Triggers a browser attachment download SYNCHRONOUSLY inside the click handler
+ * with zero preflight HEAD round-trip so mobile & desktop browsers start the
+ * download immediately while preserving transient user activation.
+ */
+export function triggerClipThatDownload(params: {
   url: string;
   filename: string;
   showDownloadToast: (message?: string) => void;
   showErrorToast?: (message: string) => void;
-}): Promise<boolean> {
+}): boolean {
   const { url, filename, showDownloadToast, showErrorToast } = params;
+  if (!url) {
+    showErrorToast?.('Download link is not available yet.');
+    return false;
+  }
+
   const dedupeKey = `${url}::${filename}`;
-  if (!url || activeDownloads.has(dedupeKey)) {
+  if (activeDownloads.has(dedupeKey)) {
     return false;
   }
 
   activeDownloads.add(dedupeKey);
   try {
-    const checkUrl = url.includes('?') ? `${url}&download=1` : `${url}?download=1`;
-    const headRes = await fetch(checkUrl, {
-      method: 'HEAD',
-      cache: 'no-store',
-    });
-
-    if (!headRes.ok) {
-      let errMsg = 'Unable to download this file right now. Please try again.';
-      try {
-        const getProbe = await fetch(checkUrl, { method: 'GET', cache: 'no-store' });
-        const body = (await getProbe.json().catch(() => null)) as { detail?: string; error?: string } | null;
-        if (body?.detail || body?.error) {
-          errMsg = body.detail || body.error || errMsg;
-        }
-      } catch {
-        // Use fallback message
-      }
-      showErrorToast?.(errMsg);
-      return false;
-    }
-
-    showDownloadToast('Your video is downloading');
-
     const anchor = document.createElement('a');
-    anchor.href = checkUrl;
+    anchor.href = url;
     anchor.download = filename;
     anchor.rel = 'noopener';
     anchor.style.display = 'none';
@@ -147,15 +135,127 @@ export async function triggerClipThatDownload(params: {
     anchor.click();
     window.setTimeout(() => {
       anchor.remove();
-    }, 1000);
+    }, 1500);
 
+    showDownloadToast('Your video is downloading');
     return true;
   } catch {
-    showErrorToast?.('Network error starting download. Please try again.');
+    showErrorToast?.('Unable to start download. Please try again.');
     return false;
   } finally {
     window.setTimeout(() => {
       activeDownloads.delete(dedupeKey);
-    }, 1200);
+    }, 650);
   }
+}
+
+interface AnimatedDownloadButtonProps {
+  url: string;
+  filename: string;
+  label?: string;
+  confirmedLabel?: string;
+  icon: React.ReactNode;
+  className?: string;
+  confirmedClassName?: string;
+  iconOnly?: boolean;
+  title?: string;
+  ariaLabel?: string;
+}
+
+export function AnimatedDownloadButton({
+  url,
+  filename,
+  label,
+  confirmedLabel = 'Downloading',
+  icon,
+  className = '',
+  confirmedClassName,
+  iconOnly = false,
+  title,
+  ariaLabel,
+}: AnimatedDownloadButtonProps) {
+  const { showDownloadToast, showErrorToast } = useDownloadToast();
+  const [confirmed, setConfirmed] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const started = triggerClipThatDownload({
+      url,
+      filename,
+      showDownloadToast,
+      showErrorToast,
+    });
+    if (!started && !confirmed) return;
+
+    setConfirmed(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      setConfirmed(false);
+      timerRef.current = null;
+    }, 2200);
+  };
+
+  const defaultConfirmedStyle = iconOnly
+    ? '!bg-emerald-500/20 !border !border-emerald-400/70 !text-emerald-400 shadow-[0_0_16px_rgba(16,185,129,0.28)]'
+    : '!bg-emerald-600 !text-white !border-emerald-500 shadow-[0_8px_22px_rgba(16,185,129,0.3)]';
+
+  return (
+    <motion.button
+      type="button"
+      onClick={handleClick}
+      whileTap={{ scale: 0.96 }}
+      title={title || label}
+      aria-label={ariaLabel || title || label}
+      className={`${className} relative overflow-hidden transition-all duration-200 cursor-pointer ${
+        confirmed ? confirmedClassName || defaultConfirmedStyle : ''
+      }`}
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        {confirmed ? (
+          <motion.span
+            key="confirmed"
+            initial={{ opacity: 0, scale: 0.65 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.85 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 24 }}
+            className="inline-flex items-center justify-center gap-1.5"
+          >
+            <span
+              className={`inline-flex items-center justify-center rounded-full ${
+                iconOnly
+                  ? 'text-emerald-400'
+                  : 'w-4 h-4 bg-white text-emerald-600 shadow-xs'
+              }`}
+            >
+              <Check className={iconOnly ? 'w-4 h-4 stroke-[2.75]' : 'w-3 h-3 stroke-[3]'} />
+            </span>
+            {!iconOnly && <span>{confirmedLabel}</span>}
+          </motion.span>
+        ) : (
+          <motion.span
+            key="idle"
+            initial={{ opacity: 0, scale: 0.92 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.92 }}
+            transition={{ duration: 0.14 }}
+            className="inline-flex items-center justify-center gap-1.5"
+          >
+            {icon}
+            {!iconOnly && label && <span>{label}</span>}
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </motion.button>
+  );
 }

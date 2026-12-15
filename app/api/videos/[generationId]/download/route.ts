@@ -9,6 +9,8 @@ import {
   getAzureBlobServiceClient,
 } from '@/src/lib/azure-storage';
 
+import { buildUniqueShortFilename, buildUniqueZipFilename } from '@/src/shared/clipthat-config';
+
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
@@ -35,7 +37,7 @@ async function resolveAuthorizedBlob(request: Request, generationId: string) {
   const admin = getSupabaseAdminClient();
   const { data: gen } = await admin
     .from('generations')
-    .select('id, user_id, zip_blob_path')
+    .select('id, user_id, source_title, zip_blob_path')
     .eq('id', generationId)
     .maybeSingle();
 
@@ -43,23 +45,34 @@ async function resolveAuthorizedBlob(request: Request, generationId: string) {
     return { errorResponse: NextResponse.json({ error: 'Access denied.' }, { status: 403 }) };
   }
 
+  let sourceTitle: string | null = gen?.source_title || null;
+
   if (!gen) {
     const { data: job } = await admin
       .from('generation_jobs')
-      .select('job_id, user_id')
+      .select('job_id, user_id, youtube_url')
       .eq('job_id', generationId)
       .maybeSingle();
 
     if (job && job.user_id !== user.id) {
       return { errorResponse: NextResponse.json({ error: 'Access denied.' }, { status: 403 }) };
     }
+    if (!sourceTitle && job?.youtube_url) {
+      sourceTitle = String(job.youtube_url);
+    }
   }
 
-  const safeName = isZip
-    ? `clipthat_${generationId.slice(0, 8)}_shorts.zip`
-    : (fileParam || 'short_1.mp4').replace(/[^a-zA-Z0-9._-]/g, '');
+  const rawFileName = (fileParam || 'short_1.mp4').replace(/[^a-zA-Z0-9._-]/g, '');
+  const blobFileName = isZip ? 'shorts.zip' : rawFileName;
 
-  const blobFileName = isZip ? 'shorts.zip' : (fileParam || 'short_1.mp4').replace(/[^a-zA-Z0-9._-]/g, '');
+  const safeName = isZip
+    ? buildUniqueZipFilename({ generationId, sourceTitle })
+    : buildUniqueShortFilename({
+        generationId,
+        originalFileName: rawFileName,
+        sourceTitle,
+      });
+
   const blobPath =
     isZip && gen?.zip_blob_path
       ? gen.zip_blob_path

@@ -16,7 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
-import { triggerClipThatDownload, useDownloadToast } from '@/src/components/DownloadToastProvider';
+import { AnimatedDownloadButton } from '@/src/components/DownloadToastProvider';
+import { buildUniqueShortFilename, buildUniqueZipFilename } from '@/src/shared/clipthat-config';
 import type { UserGenerationItem, GenerationFileItem } from '@/app/api/videos/history/route';
 
 type TimeFilter = 'all' | 'today' | 'week' | 'month';
@@ -85,7 +86,6 @@ export default function YourVideosPage() {
   const [filter, setFilter] = useState<TimeFilter>('all');
   const [activeModalGen, setActiveModalGen] = useState<UserGenerationItem | null>(null);
   const [activePreviewFile, setActivePreviewFile] = useState<GenerationFileItem | null>(null);
-  const { showDownloadToast, showErrorToast } = useDownloadToast();
 
   const fetchHistory = useCallback(async (silent = false) => {
     if (!silent) {
@@ -384,23 +384,23 @@ export default function YourVideosPage() {
                         <span>View Shorts</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void triggerClipThatDownload({
-                            url:
-                              gen.zipDownloadUrl ||
-                              `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`,
-                            filename: `clipthat_${gen.id.slice(0, 8)}_shorts.zip`,
-                            showDownloadToast,
-                            showErrorToast,
+                      <AnimatedDownloadButton
+                        url={
+                          gen.zipDownloadUrl ||
+                          `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`
+                        }
+                        filename={
+                          gen.zipFileName ||
+                          buildUniqueZipFilename({
+                            generationId: gen.id,
+                            sourceTitle: gen.sourceTitle,
                           })
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/[0.06] hover:bg-black/[0.1] text-[#141A12] text-xs font-medium transition-colors cursor-pointer"
-                      >
-                        <FolderArchive className="w-3.5 h-3.5" />
-                        <span>Download ZIP</span>
-                      </button>
+                        label="Download ZIP"
+                        confirmedLabel="Downloading"
+                        icon={<FolderArchive className="w-3.5 h-3.5" />}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/[0.06] hover:bg-black/[0.1] text-[#141A12] text-xs font-medium"
+                      />
                     </div>
                   )}
                 </div>
@@ -493,22 +493,22 @@ export default function YourVideosPage() {
                             </span>
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void triggerClipThatDownload({
-                                url: file.downloadUrl,
-                                filename: file.fileName || `short_${idx + 1}.mp4`,
-                                showDownloadToast,
-                                showErrorToast,
+                          <AnimatedDownloadButton
+                            url={file.downloadUrl}
+                            filename={
+                              file.fileName ||
+                              buildUniqueShortFilename({
+                                generationId: activeModalGen.id,
+                                clipIndex: idx + 1,
+                                sourceTitle: activeModalGen.sourceTitle,
                               })
                             }
-                            className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                            iconOnly={true}
+                            icon={<Download className="w-3.5 h-3.5" />}
+                            className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0"
                             title="Download MP4"
-                            aria-label={`Download Short #${idx + 1}`}
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                          </button>
+                            ariaLabel={`Download Short #${idx + 1}`}
+                          />
                         </div>
                       );
                     })}
@@ -518,23 +518,23 @@ export default function YourVideosPage() {
 
               {/* 3. Sticky Footer ZIP Action */}
               <div className="pt-4 mt-2 border-t border-white/10 shrink-0">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void triggerClipThatDownload({
-                      url:
-                        activeModalGen.zipDownloadUrl ||
-                        `/api/videos/${encodeURIComponent(activeModalGen.id)}/download?type=zip`,
-                      filename: `clipthat_${activeModalGen.id.slice(0, 8)}_shorts.zip`,
-                      showDownloadToast,
-                      showErrorToast,
+                <AnimatedDownloadButton
+                  url={
+                    activeModalGen.zipDownloadUrl ||
+                    `/api/videos/${encodeURIComponent(activeModalGen.id)}/download?type=zip`
+                  }
+                  filename={
+                    activeModalGen.zipFileName ||
+                    buildUniqueZipFilename({
+                      generationId: activeModalGen.id,
+                      sourceTitle: activeModalGen.sourceTitle,
                     })
                   }
-                  className="btn-clipthat-blue w-full inline-flex items-center justify-center gap-2 text-sm py-2.5 cursor-pointer"
-                >
-                  <FolderArchive className="w-4 h-4" />
-                  <span>Download All Shorts (ZIP)</span>
-                </button>
+                  label="Download All Shorts (ZIP)"
+                  confirmedLabel="Downloading ZIP"
+                  icon={<FolderArchive className="w-4 h-4" />}
+                  className="btn-clipthat-blue w-full inline-flex items-center justify-center gap-2 text-sm py-2.5"
+                />
               </div>
             </div>
           </div>
