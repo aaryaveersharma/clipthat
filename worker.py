@@ -1288,10 +1288,10 @@ def _write_ass_subtitles(
 
     font_size = 54 if sz_key == "compact" else (74 if sz_key == "large" else 64)
     alignment = 8 if pos == "top" else (5 if pos == "middle" else 2)
-    margin_v = 220 if pos == "top" else (0 if pos == "middle" else 260)
+    margin_v = 220 if pos == "top" else (0 if pos == "middle" else 290)
     border_style = 3 if use_box else 1
     back_colour = "&HC8000000" if use_box else "&H80000000"
-    outline_width = 12 if use_box else 4
+    outline_width = 12 if use_box else 5
     shadow_depth = 0 if use_box else 2
 
     header = (
@@ -1305,26 +1305,44 @@ def _write_ass_subtitles(
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
         f"Style: ShortsBold,{chosen_font},{font_size},{primary_ass},&H0000D7FF,{outline_ass},{back_colour},"
-        f"-1,0,0,0,100,100,0,0,{border_style},{outline_width},{shadow_depth},{alignment},64,64,{margin_v},1\n\n"
+        f"-1,0,0,0,100,100,0,0,{border_style},{outline_width},{shadow_depth},{alignment},72,72,{margin_v},1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
 
-    events: List[str] = []
+    clip_duration = max(0.5, end_sec - start_sec)
+    raw_cues: List[Tuple[float, float, str]] = []
     chunk: List[Dict[str, Any]] = []
-    for w in clip_words:
+
+    for i, w in enumerate(clip_words):
+        if chunk:
+            gap = w["start"] - chunk[-1]["end"]
+            chunk_span = w["end"] - chunk[0]["start"]
+            # Split cleanly before long natural pauses or once phrase hits 4 words / 2.6s
+            if gap > 0.38 or len(chunk) >= 4 or chunk_span >= 2.6:
+                rel_s = max(0.0, chunk[0]["start"] - start_sec)
+                rel_e = min(clip_duration, max(rel_s + 0.5, chunk[-1]["end"] - start_sec))
+                caption_txt = " ".join(x["word"] for x in chunk).replace("{", "(").replace("}", ")")
+                raw_cues.append((rel_s, rel_e, caption_txt))
+                chunk = []
         chunk.append(w)
-        if len(chunk) >= 4 or (chunk[-1]["end"] - chunk[0]["start"]) >= 2.2:
-            rel_s = max(0.0, chunk[0]["start"] - start_sec)
-            rel_e = max(rel_s + 0.25, min(end_sec - start_sec, chunk[-1]["end"] - start_sec))
-            caption_txt = " ".join(x["word"] for x in chunk).replace("{", "(").replace("}", ")")
-            events.append(f"Dialogue: 0,{_ass_ts(rel_s)},{_ass_ts(rel_e)},ShortsBold,,0,0,0,,{caption_txt}")
-            chunk = []
+
     if chunk:
         rel_s = max(0.0, chunk[0]["start"] - start_sec)
-        rel_e = max(rel_s + 0.25, min(end_sec - start_sec, chunk[-1]["end"] - start_sec))
+        rel_e = min(clip_duration, max(rel_s + 0.5, chunk[-1]["end"] - start_sec))
         caption_txt = " ".join(x["word"] for x in chunk).replace("{", "(").replace("}", ")")
-        events.append(f"Dialogue: 0,{_ass_ts(rel_s)},{_ass_ts(rel_e)},ShortsBold,,0,0,0,,{caption_txt}")
+        raw_cues.append((rel_s, rel_e, caption_txt))
+
+    # Extend short cue dwell times smoothly up to next cue start - 0.04s so subtitles never flash off screen too quickly
+    events: List[str] = []
+    for idx, (rel_s, rel_e, caption_txt) in enumerate(raw_cues):
+        next_s = raw_cues[idx + 1][0] if idx + 1 < len(raw_cues) else clip_duration
+        max_end = min(clip_duration, max(rel_e, next_s - 0.04)) if idx + 1 < len(raw_cues) else clip_duration
+        comfortable_end = min(max_end, max(rel_e + 0.25, rel_s + 1.15))
+        final_e = max(rel_e, comfortable_end)
+        if final_e <= rel_s:
+            final_e = min(clip_duration, rel_s + 0.4)
+        events.append(f"Dialogue: 0,{_ass_ts(rel_s)},{_ass_ts(final_e)},ShortsBold,,0,0,0,,{caption_txt}")
 
     with open(ass_path, "w", encoding="utf-8") as fh:
         fh.write(header + "\n".join(events) + "\n")
@@ -1815,7 +1833,8 @@ def _run_pipeline() -> None:
         )
 
         _log_cost_audit(cost_audit, duration)
-        _start_self_destruct_watchdog(POST_READY_RETENTION_SECONDS)
+        # Keep safety watchdog at minimum 15m so Next.js always finishes Azure Blob transfer before worker exits
+        _start_self_destruct_watchdog(max(900, POST_READY_RETENTION_SECONDS))
 
         if partial_guard_triggered:
             ready_msg = (
@@ -1823,9 +1842,8 @@ def _run_pipeline() -> None:
                 f"processing limit ({elapsed_sec:.1f}s). Unused credits have been refunded."
             )
         else:
-            mins = max(1, round(POST_READY_RETENTION_SECONDS / 60))
             ready_msg = (
-                f"Shorts ready in {elapsed_sec:.1f}s. Download within the temporary {mins}-minute retention window."
+                f"Shorts rendered in {elapsed_sec:.1f}s and saving to your permanent library."
             )
 
         _update_state(

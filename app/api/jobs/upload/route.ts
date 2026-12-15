@@ -277,6 +277,8 @@ export async function POST(request: Request) {
       taskArn,
       publicIp: null,
       inputMode: 'upload',
+      uploadFilename: uploaded.name || 'Uploaded Video',
+      tokensChargedMillitokens: requiredMillitokens,
       requestedShorts,
       subtitleSettings,
       costEstimateUsd: costPlan.estimatedUsd,

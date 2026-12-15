@@ -1,6 +1,6 @@
 import type { SubtitleCustomization } from '@/src/shared/types';
 
-// Legacy worker retention configuration; completed outputs are persisted permanently in Azure.
+// Central server-side post-ready video retention policy (temporary 5-minute lifetime)
 export const DEFAULT_POST_READY_RETENTION_SECONDS = 300;
 
 export function getPostReadyRetentionSeconds(): number {
@@ -241,7 +241,7 @@ export const GENERATION_STAGE_ORDER = [
   {
     id: 'ready',
     title: 'Video Generation Complete',
-    description: 'All vertical Shorts are ready and stored for later downloads.',
+    description: 'All vertical Shorts are ready inside your 5-minute window.',
   },
 ] as const;
 

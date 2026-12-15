@@ -427,6 +427,12 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
             </h1>
           </div>
           <div className="flex items-center gap-2.5 shrink-0">
+            <Link
+              href="/?admin_edit=true"
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs inline-flex items-center gap-1.5 shadow-sm transition-colors"
+            >
+              <span>Open Website</span>
+            </Link>
             <Link href="/dashboard" className="btn-clipthat-secondary text-xs">
               Back to Dashboard
             </Link>

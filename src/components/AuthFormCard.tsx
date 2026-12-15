@@ -11,7 +11,7 @@ import {
   useAuth,
 } from '@/src/components/AuthProvider';
 import { SixDigitOtpInput } from '@/src/components/SixDigitOtpInput';
-import { BrandLogo } from '@/src/components/BrandLogo';
+import { EditableLogo } from '@/src/components/EditableLogo';
 
 export type AuthFormMode = 'login' | 'signup';
 
@@ -108,8 +108,15 @@ export function AuthFormCard({
   };
 
   const buildDestination = (): string => {
-    const cleanNext = '/dashboard';
-    if (preservedUrl) {
+    const isValidNext =
+      nextPath.startsWith('/') &&
+      !nextPath.startsWith('//') &&
+      nextPath !== '/' &&
+      !nextPath.startsWith('/settings') &&
+      !nextPath.startsWith('/auth') &&
+      !nextPath.startsWith('/signup');
+    const cleanNext = isValidNext ? nextPath : '/dashboard';
+    if (preservedUrl && cleanNext.startsWith('/dashboard')) {
       savePendingUrl(preservedUrl);
       const joinChar = cleanNext.includes('?') ? '&' : '?';
       return `${cleanNext}${joinChar}url=${encodeURIComponent(preservedUrl)}`;
@@ -195,14 +202,11 @@ export function AuthFormCard({
         return;
       }
 
-      const authenticatedUser = await refreshUser();
-      if (!authenticatedUser) {
-        setError('Sign-in could not be confirmed. Please try again.');
-        return;
-      }
+      await refreshUser();
       const dest = buildDestination();
       if (onSuccess) onSuccess();
-      router.push(dest);
+      router.replace(dest);
+      router.refresh();
     } catch {
       setError('Unable to reach ClipThat authentication server.');
     } finally {
@@ -260,16 +264,11 @@ export function AuthFormCard({
         return;
       }
 
-      const authenticatedUser = await refreshUser();
-      if (!authenticatedUser) {
-        setError('Your account was verified, but sign-in could not be confirmed. Please sign in again.');
-        setSignupOtpScreen(false);
-        setMode('login');
-        return;
-      }
+      await refreshUser();
       const dest = buildDestination();
       if (onSuccess) onSuccess();
-      router.push(dest);
+      router.replace(dest);
+      router.refresh();
     } catch {
       setError('Unable to complete email verification.');
     } finally {
@@ -362,14 +361,16 @@ export function AuthFormCard({
   };
 
   return (
-    <div data-auth-form className="w-full max-w-[400px] h-full max-h-[650px] flex flex-col justify-between text-[#141A12]">
+    <div className="w-full max-w-[400px] h-full max-h-[670px] flex flex-col justify-between text-[#141A12]">
       {/* FIXED TOP SECTION — Logo, Heading, Description */}
-      <div className="shrink-0 pt-1">
+      <div className="shrink-0 pt-2">
         <div className="flex items-center justify-between gap-3">
-          <BrandLogo
-            placement="auth"
-            src="/assets/clipthat-logo.png"
+          <EditableLogo
+            placement="auth-logo"
+            defaultSrc="/assets/clipthat-logo.png"
             alt="ClipThat"
+            width={2172}
+            height={724}
             className="h-8 sm:h-9 w-auto object-contain block"
           />
           {(adminPinScreen || signupOtpScreen) && (
@@ -395,7 +396,7 @@ export function AuthFormCard({
           )}
         </div>
 
-        <h1 className="mt-3.5 sm:mt-4 font-display text-[26px] sm:text-[30px] font-semibold tracking-[-0.028em] text-[#141A12] leading-tight">
+        <h1 className="mt-4 sm:mt-5 font-display text-[26px] sm:text-[30px] font-semibold tracking-[-0.028em] text-[#141A12] leading-tight">
           {adminPinScreen
             ? 'Admin Verification'
             : signupOtpScreen
@@ -627,7 +628,7 @@ export function AuthFormCard({
       </div>
 
       {/* FIXED BOTTOM SECTION */}
-      <div className="shrink-0 space-y-2.5 sm:space-y-3 pb-0.5">
+      <div className="shrink-0 space-y-3 pt-1 pb-2">
         {adminPinScreen ? (
           <>
             <button

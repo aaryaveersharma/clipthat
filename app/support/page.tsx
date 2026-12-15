@@ -25,17 +25,17 @@ const SUPPORT_STEPS = [
   },
   {
     number: 3,
-    title: 'Permanent Video Storage & Downloads',
+    title: 'Permanent Cloud Library & Instant Downloads',
     description:
-      'Once your Shorts finish rendering, individual MP4 files and the combined ZIP are saved to secure cloud storage and remain available to download later.',
-    actionLabel: 'Open Dashboard',
-    actionHref: '/dashboard',
+      'Once your Shorts finish rendering, individual MP4 files and the combined ZIP bundle are stored permanently in Your Videos so you can preview or download anytime.',
+    actionLabel: 'Open Your Videos',
+    actionHref: '/your-videos',
   },
   {
     number: 4,
-    title: 'Automatic Refunds on Cancel or Failure',
+    title: 'Automatic Refunds on Worker Failure',
     description:
-      'If you cancel an active generation or the cloud worker stops before delivering clips, unused tokens are returned automatically and logged in your immutable token ledger.',
+      'If the cloud worker stops or fails before delivering your requested clips, unused tokens are returned automatically and logged in your immutable token ledger.',
     actionLabel: 'Check Token Ledger',
     actionHref: '/settings',
   },
@@ -62,11 +62,11 @@ export default function SupportPage() {
             Everything you need in 5 steps
           </h1>
           <p className="text-sm sm:text-base text-white/88 max-w-2xl leading-relaxed">
-            Token rates, permanent video storage, burned captions with automatic subject tracking, and refund rules.
+            Token rates, permanent cloud Shorts storage, burned captions with automatic subject tracking, and refund rules.
           </p>
         </div>
 
-        <section className="rounded-[4px] border border-black/[0.08] bg-white p-6 sm:p-9 shadow-[0_18px_50px_rgba(16,32,68,0.1)]">
+        <section className="rounded-[26px] border border-black/[0.08] bg-white p-6 sm:p-9 shadow-[0_18px_50px_rgba(16,32,68,0.1)]">
           <ConnectedNumberedSteps
             animateStepsOnScroll={true}
             steps={SUPPORT_STEPS.map((item) => ({

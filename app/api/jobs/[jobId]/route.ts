@@ -15,14 +15,33 @@ import {
   stopFargateTaskSafely,
   syncCookiesIfNeeded,
 } from '@/src/lib/clipforge-aws';
-import { transferOutputsToAzureAndShutdown } from '@/src/lib/azure-ingestion';
+import { ensureOutputsIngested } from '@/src/lib/azure-ingestion';
 import { generateAzureBlobSasUrl } from '@/src/lib/azure-storage';
 import type { LiveJobStatus } from '@/src/shared/types';
 
 export const dynamic = 'force-dynamic';
 
+function buildPermanentClips(
+  userId: string,
+  jobId: string,
+  clips: Array<{ index: number; duration?: number; duration_sec?: number; filename?: string; title?: string; hook?: string }>
+) {
+  return clips.map((c) => {
+    const idx = c.index || 1;
+    const blobPath = `users/${userId}/generations/${jobId}/short_${idx}.mp4`;
+    const sas = generateAzureBlobSasUrl(blobPath, 86400) || '';
+    const downloadUrl = `/api/jobs/${jobId}/download/clip/${idx}`;
+    return {
+      ...c,
+      index: idx,
+      preview_url: sas || `${downloadUrl}?preview=1`,
+      download_url: downloadUrl,
+    };
+  });
+}
+
 export async function GET(
-  request: Request,
+  _request: Request,
   context: { params: Promise<{ jobId: string }> }
 ) {
   try {
@@ -40,25 +59,18 @@ export async function GET(
     const session = liveJobs.get(jobId);
     if (!session) {
       if (savedGen) {
-        // Permanent Azure generation
+        // Completed permanent Azure generation
         if (savedGen.status === 'completed' || savedGen.stage === 'ready') {
           const userId = savedGen.userId || authUser?.id || '';
-          const clips = (savedGen.clips || []).map((c: { index: number; duration?: number }) => {
-            const blobPath = `users/${userId}/generations/${jobId}/short_${c.index}.mp4`;
-            const sas = generateAzureBlobSasUrl(blobPath, 86400) || '';
-            const downloadUrl = `/api/jobs/${jobId}/download/clip/${c.index}`;
-            return {
-              ...c,
-              preview_url: sas || downloadUrl,
-              download_url: downloadUrl,
-            };
-          });
+          const clips = buildPermanentClips(userId, jobId, savedGen.clips || []);
 
           return NextResponse.json({
             job_id: jobId,
             stage: 'ready',
             status: 'completed',
-            message: savedGen.message || 'Generation complete and permanently stored in Azure Blob Storage.',
+            message:
+              savedGen.message ||
+              'Generation completed and stored permanently in Azure Blob Storage.',
             requested_shorts: savedGen.requestedShorts,
             generated_shorts: savedGen.generatedShorts || clips.length,
             clips,
@@ -74,83 +86,91 @@ export async function GET(
           });
         }
 
-        const expMs = savedGen.expiresAt ? Date.parse(savedGen.expiresAt) : null;
+        // Job still in progress across server restart or background navigation
+        if (savedGen.status === 'processing') {
+          return NextResponse.json({
+            job_id: jobId,
+            stage: savedGen.stage || 'initializing',
+            status: 'processing',
+            message: savedGen.message || 'Your video is being generated in the background. Please wait.',
+            requested_shorts: savedGen.requestedShorts,
+            generated_shorts: savedGen.generatedShorts || 0,
+            clips: savedGen.clips || [],
+            zip_ready: false,
+            wiped: false,
+            expired: false,
+            self_destruct_remaining_sec: 0,
+            subtitle_settings: savedGen.subtitleSettings,
+          });
+        }
+
         return NextResponse.json({
           job_id: jobId,
-          stage: savedGen.status === 'failed' || savedGen.status === 'cancelled' ? savedGen.status : 'wiped',
-          message: savedGen.message || 'Generation has concluded.',
+          stage: savedGen.status === 'failed' || savedGen.status === 'cancelled' ? savedGen.status : 'failed',
+          status: savedGen.status,
+          message: savedGen.message || 'Generation did not complete.',
+          error: savedGen.message || 'Generation did not complete.',
           requested_shorts: savedGen.requestedShorts,
           generated_shorts: savedGen.generatedShorts,
           clips: savedGen.clips,
           zip_ready: false,
-          wiped: savedGen.status === 'expired' || savedGen.status === 'failed',
-          expired: savedGen.status === 'expired',
-          ready_at_ms: savedGen.readyAt ? Date.parse(savedGen.readyAt) : null,
-          expires_at_ms: expMs,
-          retention_seconds: savedGen.retentionSeconds,
+          wiped: false,
+          expired: false,
           subtitle_settings: savedGen.subtitleSettings,
           self_destruct_remaining_sec: 0,
         });
       }
-      return NextResponse.json({
-        job_id: jobId,
-        stage: 'wiped',
-        message: 'Session completed. Access your permanent videos in Your Videos.',
-        wiped: false,
-        expired: false,
-        self_destruct_remaining_sec: 0,
-      });
+
+      return NextResponse.json(
+        {
+          job_id: jobId,
+          stage: 'failed',
+          message: 'Generation session not found. Check Your Videos for saved generations.',
+          error: 'Generation session not found.',
+          wiped: false,
+          expired: false,
+          self_destruct_remaining_sec: 0,
+        },
+        { status: 404 }
+      );
     }
 
     if (session.userId && (!authUser || session.userId !== authUser.id)) {
       return NextResponse.json({ detail: 'Forbidden.' }, { status: 403 });
     }
 
-    // Active polling refreshes abandonment heartbeat
     session.lastHeartbeatMs = Date.now();
-
-    if (session.wiped) {
-      return NextResponse.json({
-        job_id: jobId,
-        stage: 'wiped',
-        message: 'Video files are unavailable.',
-        wiped: true,
-        expired: true,
-        zip_ready: false,
-        self_destruct_remaining_sec: 0,
-      });
-    }
 
     const cfg = getEnvConfig();
     const ecs = makeEcsClient(cfg);
 
-    // Server-side hard wall-clock runaway guard independent of worker state
+    // Hard server-side wall-clock ceiling guard
     if (
       session.stage !== 'ready' &&
+      !session.azureIngested &&
       Date.now() - session.startedAtMs > MAX_JOB_WALL_MS
     ) {
       await stopFargateTaskSafely(
         cfg,
         ecs,
         session.taskArn,
-        'Runaway job exceeded 10-minute server wall-clock ceiling'
+        'Runaway job exceeded 15-minute server wall-clock ceiling'
       );
       if (session.userId) {
         await refundTokensForJob({
           userId: session.userId,
           jobId,
           ratio: 1.0,
-          reason: 'Refunded: generation exceeded 10-minute processing limit',
+          reason: 'Refunded: generation exceeded processing time limit',
         });
       }
       await updateGenerationRecord(jobId, {
         status: 'failed',
         stage: 'failed',
         zipReady: false,
-        message: 'Processing exceeded the 10-minute limit. Your tokens have been refunded.',
+        message: 'Processing exceeded the 15-minute limit. Your tokens have been refunded.',
       });
       session.stage = 'failed';
-      session.wiped = true;
       liveJobs.delete(jobId);
       return NextResponse.json({
         job_id: jobId,
@@ -160,9 +180,9 @@ export async function GET(
         cost_guard_triggered: true,
         credits_refund_ratio: 1.0,
         message:
-          'Processing could not be completed due to a temporary processing limit. Your tokens have been refunded.',
+          'Processing could not be completed within the time limit. Your tokens have been refunded.',
         error:
-          'Processing could not be completed due to a temporary processing limit. Your tokens have been refunded.',
+          'Processing could not be completed within the time limit. Your tokens have been refunded.',
       });
     }
 
@@ -206,7 +226,6 @@ export async function GET(
           job_id: jobId,
           stage: 'ecs_provisioning',
           requested_shorts: session.requestedShorts,
-          retention_seconds: session.retentionSeconds,
           subtitle_settings: session.subtitleSettings,
           cost_estimate_usd: session.costEstimateUsd,
           cost_ceiling_usd: session.costCeilingUsd,
@@ -229,7 +248,6 @@ export async function GET(
           job_id: jobId,
           stage: 'booting_worker',
           requested_shorts: session.requestedShorts,
-          retention_seconds: session.retentionSeconds,
           subtitle_settings: session.subtitleSettings,
           cost_estimate_usd: session.costEstimateUsd,
           cost_ceiling_usd: session.costCeilingUsd,
@@ -241,10 +259,17 @@ export async function GET(
       recordCostAudit(data, session);
 
       if (data.stage === 'ready') {
-        if (!session.azureIngested) {
-          session.azureIngested = true;
-          // Asynchronously transfer outputs to Azure Blob Storage and shut down Fargate worker
-          void transferOutputsToAzureAndShutdown(session, data);
+        // Wait for Azure ingestion & Supabase save so all MP4s & ZIP are confirmed stored before marking ready & stopping Fargate
+        const ingestResult = await ensureOutputsIngested(session, data);
+        if (!ingestResult.success) {
+          return NextResponse.json({
+            job_id: jobId,
+            stage: 'preparing_downloads',
+            message: 'Finalizing cloud upload to Azure Blob Storage...',
+            requested_shorts: session.requestedShorts,
+            generated_shorts: data.generated_shorts ?? 0,
+            subtitle_settings: session.subtitleSettings,
+          });
         }
 
         if (
@@ -262,26 +287,7 @@ export async function GET(
         }
 
         const userId = session.userId || authUser?.id || '';
-        const clips = (data.clips || []).map((c) => {
-          const blobPath = `users/${userId}/generations/${jobId}/short_${c.index}.mp4`;
-          const sas = generateAzureBlobSasUrl(blobPath, 86400) || '';
-          const downloadUrl = `/api/jobs/${jobId}/download/clip/${c.index}`;
-          return {
-            ...c,
-            preview_url: sas || downloadUrl,
-            download_url: downloadUrl,
-          };
-        });
-
-        await updateGenerationRecord(jobId, {
-          status: 'completed',
-          stage: 'ready',
-          message: data.message || 'Generation complete and permanently stored in Azure Blob Storage.',
-          generatedShorts: data.generated_shorts ?? clips.length,
-          clips,
-          zipReady: Boolean(data.zip_ready),
-          readyAt: new Date().toISOString(),
-        });
+        const clips = buildPermanentClips(userId, jobId, data.clips || []);
 
         return NextResponse.json({
           ...data,
@@ -300,15 +306,15 @@ export async function GET(
           cost_estimate_usd: session.costEstimateUsd,
           cost_ceiling_usd: data.cost_ceiling_usd ?? session.costCeilingUsd,
         });
-      } else if (data.stage === 'failed') {
+      }
+
+      if (data.stage === 'failed') {
         if (session.userId) {
           await refundTokensForJob({
             userId: session.userId,
             jobId,
             ratio:
-              typeof data.credits_refund_ratio === 'number'
-                ? data.credits_refund_ratio
-                : 1.0,
+              typeof data.credits_refund_ratio === 'number' ? data.credits_refund_ratio : 1.0,
             reason: `Refunded: ${data.error || data.message || 'Generation failed'}`,
           });
         }
@@ -317,14 +323,6 @@ export async function GET(
           stage: 'failed',
           zipReady: false,
           message: data.error || data.message || 'Generation failed.',
-        });
-        liveJobs.delete(jobId);
-      } else if (data.wiped) {
-        session.wiped = true;
-        await updateGenerationRecord(jobId, {
-          status: 'completed',
-          stage: 'ready',
-          message: 'Outputs preserved in Azure Blob Storage.',
         });
         liveJobs.delete(jobId);
       } else {
@@ -349,18 +347,9 @@ export async function GET(
       const { status, stoppedReason } = await resolveTaskStatusAndIp(cfg, ecs, session.taskArn);
       if (status === 'STOPPED') {
         if (session.stage === 'ready' || session.azureIngested) {
-          // Worker stopped intentionally after Azure upload - this is normal completion
           const userId = session.userId || authUser?.id || '';
-          const clips = (savedGen?.clips || []).map((c: { index: number; duration?: number }) => {
-            const blobPath = `users/${userId}/generations/${jobId}/short_${c.index}.mp4`;
-            const sas = generateAzureBlobSasUrl(blobPath, 86400) || '';
-            const downloadUrl = `/api/jobs/${jobId}/download/clip/${c.index}`;
-            return {
-              ...c,
-              preview_url: sas || downloadUrl,
-              download_url: downloadUrl,
-            };
-          });
+          const freshGen = await getGenerationRecord(jobId).catch(() => savedGen);
+          const clips = buildPermanentClips(userId, jobId, freshGen?.clips || []);
 
           liveJobs.delete(jobId);
           return NextResponse.json({
@@ -406,7 +395,6 @@ export async function GET(
         job_id: jobId,
         stage: 'booting_worker',
         requested_shorts: session.requestedShorts,
-        retention_seconds: session.retentionSeconds,
         subtitle_settings: session.subtitleSettings,
         cost_estimate_usd: session.costEstimateUsd,
         cost_ceiling_usd: session.costCeilingUsd,

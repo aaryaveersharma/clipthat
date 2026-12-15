@@ -1,7 +1,8 @@
 import type { Metadata } from 'next';
 import { DM_Sans, JetBrains_Mono, Plus_Jakarta_Sans } from 'next/font/google';
 import { AuthProvider } from '@/src/components/AuthProvider';
-import { BrandLogoProvider } from '@/src/components/BrandLogoProvider';
+import { DownloadToastProvider } from '@/src/components/DownloadToastProvider';
+import { LogoEditorProvider } from '@/src/components/LogoEditorProvider';
 import './globals.css';
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -46,10 +47,12 @@ export default function RootLayout({
       lang="en"
       className={`${plusJakarta.variable} ${dmSans.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="min-h-screen bg-black text-[#141A12] antialiased selection:bg-white/20 selection:text-white">
-        <BrandLogoProvider>
-          <AuthProvider>{children}</AuthProvider>
-        </BrandLogoProvider>
+      <body className="min-h-screen bg-[#3378E6] text-[#141A12] antialiased selection:bg-[#0D62EB]/20 selection:text-[#141A12]">
+        <AuthProvider>
+          <DownloadToastProvider>
+            <LogoEditorProvider>{children}</LogoEditorProvider>
+          </DownloadToastProvider>
+        </AuthProvider>
       </body>
     </html>
   );

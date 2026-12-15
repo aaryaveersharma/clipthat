@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, CheckCircle2, Eye, EyeOff, Loader2, Lock, Mail, RotateCw } from 'lucide-react';
 import { SixDigitOtpInput } from '@/src/components/SixDigitOtpInput';
-import { BrandLogo } from '@/src/components/BrandLogo';
+import { EditableLogo } from '@/src/components/EditableLogo';
 
 type ResetStep = 'email' | 'otp' | 'new-password' | 'done';
 
@@ -197,10 +197,12 @@ function ResetPasswordContent() {
       <main className="relative z-10 mx-auto w-full flex flex-col items-center justify-center py-8">
         <div className="w-full max-w-[420px] rounded-[28px] border border-black/[0.08] bg-white p-6 sm:p-8 shadow-[0_24px_70px_rgba(16,36,78,0.14)]">
           <div className="flex items-center justify-between gap-3 mb-6">
-            <BrandLogo
-              placement="password_reset"
-              src="/assets/clipthat-logo.png"
+            <EditableLogo
+              placement="reset-password-logo"
+              defaultSrc="/assets/clipthat-logo.png"
               alt="ClipThat"
+              width={2172}
+              height={724}
               className="h-8 sm:h-9 w-auto object-contain block"
             />
             <Link

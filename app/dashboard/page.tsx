@@ -711,9 +711,9 @@ function DashboardContent() {
                 )}
               </div>
             ) : (previewLoading || previewData || previewError) ? (
-              <div className="rounded-[22px] border border-black/[0.09] bg-[#F7F9FC] p-4 sm:p-5">
+              <div className="rounded-[18px] border border-black/[0.09] bg-[#F7F9FC] p-3 sm:p-3.5">
                 {previewLoading ? (
-                  <div className="flex items-center gap-3 text-sm text-[#141A12]/70 py-2">
+                  <div className="flex items-center gap-3 text-sm text-[#141A12]/70 py-1.5">
                     <Loader2 className="w-4 h-4 animate-spin text-[#2B74E4]" />
                     <span>Fetching YouTube video details...</span>
                   </div>
@@ -723,32 +723,25 @@ function DashboardContent() {
                     <span>{previewError}</span>
                   </div>
                 ) : previewData ? (
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
-                    <div className="w-full sm:w-44 aspect-video rounded-xl overflow-hidden border border-black/10 bg-[#141A12] shrink-0">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-28 sm:w-32 aspect-video rounded-lg overflow-hidden border border-black/10 bg-[#141A12] shrink-0">
                       {!thumbBroken && previewData.thumbnailUrl ? (
                         <img
                           src={previewData.thumbnailUrl}
-                          alt={previewData.title}
+                          alt="Source video thumbnail"
                           referrerPolicy="no-referrer"
                           onError={() => setThumbBroken(true)}
                           className="w-full h-full object-cover block"
                         />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center text-white/75">
-                          <Youtube className="w-6 h-6" />
+                          <Youtube className="w-5 h-5" />
                         </div>
                       )}
                     </div>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <p className="text-xs font-medium text-[#2B74E4]">Source Video Verified</p>
-                      <h3 className="font-display text-base sm:text-lg font-semibold text-[#141A12] line-clamp-2">
-                        {previewData.title}
-                      </h3>
-                      <p className="text-xs text-[#141A12]/65 truncate">
-                        {previewData.authorName} ·{' '}
-                        <span className="font-mono">{previewData.canonicalUrl}</span>
-                      </p>
-                    </div>
+                    <p className="text-xs sm:text-sm font-semibold text-[#2B74E4]">
+                      Source Video Verified
+                    </p>
                   </div>
                 ) : null}
               </div>
@@ -757,8 +750,6 @@ function DashboardContent() {
             {/* 4-Step Connected Numbered Customization System (Scroll-animated connecting lines only) */}
             <ConnectedNumberedSteps
               animateLinesOnScroll={true}
-              animateStepsOnScroll={true}
-              solidBlackLine
               steps={[
                 {
                   number: 1,
@@ -1117,7 +1108,7 @@ function DashboardContent() {
                     number: 3,
                     title: 'Download MP4s or ZIP anytime',
                     description:
-                      'Completed Shorts are saved to secure cloud storage and remain available after the worker shuts down.',
+                      'Completed vertical Shorts save permanently to your Your Videos library for 1-click MP4 and ZIP downloads.',
                   },
                 ]}
               />
@@ -1136,6 +1127,7 @@ function DashboardContent() {
 
                 <ConnectedNumberedSteps
                   animateLinesOnScroll={true}
+                  animateStepsOnScroll={true}
                   steps={[
                     {
                       number: 1,

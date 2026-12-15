@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'motion/react';
@@ -10,6 +10,8 @@ import {
   ArrowRight,
   Captions,
   Check,
+  CheckCircle2,
+  Clock,
   Download,
   FileArchive,
   Film,
@@ -18,7 +20,6 @@ import {
   PackageCheck,
   Scissors,
   Sparkles,
-  Trash2,
   Volume2,
   XCircle,
 } from 'lucide-react';
@@ -30,12 +31,13 @@ import {
 } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import { triggerClipThatDownload, useDownloadToast } from '@/src/components/DownloadToastProvider';
 import type { LiveJobStatus } from '@/src/shared/types';
 
 function renderStageIcon(id: string) {
   switch (id) {
     case 'initializing':
-      return <Sparkles className="w-4 h-4" />;
+      return <Clock className="w-4 h-4" />;
     case 'downloading_video':
       return <Download className="w-4 h-4" />;
     case 'extracting_audio':
@@ -60,10 +62,10 @@ export default function GenerateJobPage() {
   const jobId = params?.jobId || '';
   const router = useRouter();
   const { user, loading, refreshUser } = useAuth();
+  const { showDownloadToast, showErrorToast } = useDownloadToast();
 
   const [job, setJob] = useState<LiveJobStatus | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [cancelling, setCancelling] = useState(false);
   const refreshedTerminalRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -88,11 +90,9 @@ export default function GenerateJobPage() {
       setFetchError(null);
 
       const terminalKey =
-        data.wiped || data.expired
-          ? 'wiped'
-          : data.stage === 'ready' || data.stage === 'failed' || data.stage === 'cancelled'
-            ? data.stage
-            : null;
+        data.stage === 'ready' || data.stage === 'failed' || data.stage === 'cancelled'
+          ? data.stage
+          : null;
       if (terminalKey && refreshedTerminalRef.current !== terminalKey) {
         refreshedTerminalRef.current = terminalKey;
         void refreshUser();
@@ -107,41 +107,17 @@ export default function GenerateJobPage() {
     void pollStatus();
 
     const isDone =
-      job?.wiped ||
-      job?.expired ||
-      job?.stage === 'wiped' ||
+      job?.stage === 'ready' ||
       job?.stage === 'failed' ||
       job?.stage === 'cancelled';
     if (isDone) return;
 
-    const intervalMs = job?.stage === 'ready' ? 5000 : 1200;
     const id = window.setInterval(() => {
       void pollStatus();
-    }, intervalMs);
+    }, 1500);
 
     return () => window.clearInterval(id);
-  }, [user, jobId, job?.stage, job?.wiped, job?.expired, pollStatus]);
-
-  const isExpired =
-    Boolean(job?.wiped) ||
-    Boolean(job?.expired) ||
-    job?.stage === 'wiped';
-
-  const handleCancel = async () => {
-    if (!jobId || cancelling) return;
-    setCancelling(true);
-    try {
-      await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'Cancelled by creator from progress view' }),
-      });
-      await pollStatus();
-      await refreshUser();
-    } finally {
-      setCancelling(false);
-    }
-  };
+  }, [user, jobId, job?.stage, pollStatus]);
 
   if (loading || !user) {
     return (
@@ -155,7 +131,7 @@ export default function GenerateJobPage() {
 
   const stage = job?.stage || 'initializing';
   const activeStepIndex = mapPipelineStageToStepIndex(stage);
-  const isReadyActive = stage === 'ready' && !isExpired;
+  const isReadyActive = stage === 'ready';
   const isFailed = stage === 'failed';
   const isCancelled = stage === 'cancelled';
 
@@ -178,34 +154,16 @@ export default function GenerateJobPage() {
             <h1 className="font-display text-2xl sm:text-4xl font-semibold tracking-tight text-white">
               {isReadyActive
                 ? 'Your Shorts Are Ready'
-                : isExpired
-                  ? 'Temporary Window Expired'
-                  : isFailed
-                    ? 'Generation Stopped'
-                    : isCancelled
-                      ? 'Generation Cancelled'
-                      : 'Generating Your Shorts'}
+                : isFailed
+                  ? 'Generation Stopped'
+                  : isCancelled
+                    ? 'Generation Cancelled'
+                    : 'Generating Your Shorts'}
             </h1>
             <p className="text-sm text-white/88">
-              {job?.message || 'Preparing ephemeral Fargate worker and pipeline stages...'}
+              {job?.message || 'Preparing background worker and pipeline stages...'}
             </p>
           </div>
-
-          {!isReadyActive && !isExpired && !isFailed && !isCancelled && (
-            <button
-              type="button"
-              onClick={handleCancel}
-              disabled={cancelling}
-              className="btn-clipthat-secondary text-xs shrink-0"
-            >
-              {cancelling ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <XCircle className="w-3.5 h-3.5 text-red-600" />
-              )}
-              <span>Cancel Generation &amp; Refund</span>
-            </button>
-          )}
         </div>
 
         {fetchError && (
@@ -224,26 +182,40 @@ export default function GenerateJobPage() {
               exit={{ opacity: 0 }}
               className="space-y-7"
             >
-              {/* Permanent Azure storage download bar */}
-              <div className="rounded-[24px] border border-emerald-200 bg-white p-5 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-[0_16px_46px_rgba(16,32,68,0.1)]">
+              {/* Permanent Cloud Storage & ZIP download bar */}
+              <div className="rounded-[4px] border border-emerald-200 bg-white p-5 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-[0_16px_46px_rgba(16,32,68,0.1)]">
                 <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-emerald-700">
-                    Your Shorts are safely stored
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Saved permanently in Your Videos</span>
                   </div>
-                  <p className="text-sm text-[#141A12]/68 max-w-xl">
-                    Your videos are permanently stored and can be downloaded whenever you need them.
+                  <h2 className="font-display text-lg sm:text-xl font-semibold text-[#141A12]">
+                    {generatedCount} Vertical {generatedCount === 1 ? 'Short' : 'Shorts'} Ready
+                  </h2>
+                  <p className="text-xs text-[#141A12]/68 max-w-xl">
+                    All MP4s and the combined ZIP bundle are stored safely in your account library and can be downloaded anytime.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3 shrink-0">
-                  <a
-                    href={`/api/jobs/${encodeURIComponent(jobId)}/download/zip`}
-                    download={`clipthat_shorts_${jobId.slice(0, 8)}.zip`}
-                    className="btn-clipthat-black text-sm"
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void triggerClipThatDownload({
+                        url: `/api/jobs/${encodeURIComponent(jobId)}/download/zip`,
+                        filename: `clipthat_shorts_${jobId.slice(0, 8)}.zip`,
+                        showDownloadToast,
+                        showErrorToast,
+                      })
+                    }
+                    className="btn-clipthat-black text-sm cursor-pointer"
                   >
                     <FileArchive className="w-4 h-4" />
                     <span>Download All Shorts (.zip)</span>
-                  </a>
+                  </button>
+                  <Link href="/your-videos" className="btn-clipthat-secondary text-sm">
+                    Your Videos
+                  </Link>
                   <Link href="/dashboard" className="btn-clipthat-secondary text-sm">
                     Create More
                   </Link>
@@ -263,7 +235,10 @@ export default function GenerateJobPage() {
                         playsInline
                         preload="metadata"
                         className="w-full h-full object-cover"
-                        src={`/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`}
+                        src={
+                          clip.preview_url ||
+                          `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}?preview=1`
+                        }
                       />
                     </div>
 
@@ -283,21 +258,30 @@ export default function GenerateJobPage() {
                         )}
                       </div>
 
-                      <a
-                        href={`/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`}
-                        download={clip.filename || `short_${clip.index}.mp4`}
-                        className="btn-clipthat-black w-full text-xs"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void triggerClipThatDownload({
+                            url:
+                              clip.download_url ||
+                              `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`,
+                            filename: clip.filename || `short_${clip.index}.mp4`,
+                            showDownloadToast,
+                            showErrorToast,
+                          })
+                        }
+                        className="btn-clipthat-black w-full text-xs cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Download MP4</span>
-                      </a>
+                      </button>
                     </div>
                   </div>
                 ))}
               </div>
 
               {/* Generation Summary */}
-              <div className="rounded-[22px] border border-black/[0.08] bg-white p-5 flex flex-wrap items-center justify-between gap-4 text-xs text-[#141A12]/65">
+              <div className="rounded-[4px] border border-black/[0.08] bg-white p-5 flex flex-wrap items-center justify-between gap-4 text-xs text-[#141A12]/65">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                   <span className="tabular-nums">
                     Generated: <strong className="text-[#141A12]">{generatedCount}</strong> / {requestedCount} Shorts
@@ -334,63 +318,12 @@ export default function GenerateJobPage() {
                 </Link>
               </div>
             </motion.section>
-          ) : isExpired && job ? (
-            <motion.section
-              key="expired-view"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="rounded-[24px] border border-black/[0.08] bg-white p-6 sm:p-8 space-y-6 shadow-[0_16px_46px_rgba(16,32,68,0.08)]"
-            >
-              <div className="flex items-start gap-4">
-                <div className="w-11 h-11 rounded-2xl border border-black/10 bg-[#F5F7FA] flex items-center justify-center text-[#141A12] shrink-0">
-                  <Trash2 className="w-5 h-5" />
-                </div>
-                <div className="space-y-1.5">
-                  <h2 className="font-display text-lg font-semibold text-[#141A12]">
-                    Download files are no longer available
-                  </h2>
-                  <p className="text-sm text-[#141A12]/70">
-                    The saved video files could not be found. Your generation details and token ledger remain available.
-                  </p>
-                </div>
-              </div>
-
-              {job.clips && job.clips.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {job.clips.map((clip) => (
-                    <div
-                      key={clip.index}
-                      className="rounded-xl border border-black/[0.08] bg-[#F7F9FC] px-4 py-3 space-y-1"
-                    >
-                      <div className="flex items-center justify-between text-xs text-[#141A12]/60">
-                        <span className="font-mono tabular-nums">Short #{clip.index}</span>
-                        <span className="tabular-nums">{clip.duration_sec}s</span>
-                      </div>
-                      <p className="text-sm font-medium text-[#141A12] line-clamp-1">
-                        {clip.title}
-                      </p>
-                      <p className="text-xs text-[#141A12]/50">Video file expired</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <Link href="/dashboard" className="btn-clipthat-black text-sm">
-                  <span>Generate New Shorts</span>
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-                <Link href="/settings" className="btn-clipthat-secondary text-sm">
-                  Check Token Ledger
-                </Link>
-              </div>
-            </motion.section>
           ) : isFailed || isCancelled ? (
             <motion.section
               key="terminal-error-view"
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              className="rounded-[24px] border border-black/[0.08] bg-white p-6 sm:p-8 space-y-5 shadow-[0_16px_46px_rgba(16,32,68,0.08)]"
+              className="rounded-[4px] border border-black/[0.08] bg-white p-6 sm:p-8 space-y-5 shadow-[0_16px_46px_rgba(16,32,68,0.08)]"
             >
               <div className="flex items-start gap-4">
                 <div
@@ -433,7 +366,7 @@ export default function GenerateJobPage() {
               className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
             >
               {/* Connected Vertical Stepper */}
-              <div className="lg:col-span-8 rounded-[24px] border border-black/[0.08] bg-white p-6 sm:p-8 shadow-[0_16px_46px_rgba(16,32,68,0.09)]">
+              <div className="lg:col-span-8 rounded-[4px] border border-black/[0.08] bg-white p-6 sm:p-8 shadow-[0_16px_46px_rgba(16,32,68,0.09)]">
                 <div className="flex items-center justify-between mb-6 pb-4 border-b border-black/[0.07]">
                   <div>
                     <h2 className="font-display text-base font-semibold text-[#141A12]">
@@ -521,7 +454,7 @@ export default function GenerateJobPage() {
               </div>
 
               {/* Side Job Context Summary */}
-              <aside className="lg:col-span-4 rounded-[24px] border border-black/[0.08] bg-white p-5 sm:p-6 shadow-[0_14px_40px_rgba(16,32,68,0.07)] space-y-4">
+              <aside className="lg:col-span-4 rounded-[4px] border border-black/[0.08] bg-white p-5 sm:p-6 shadow-[0_14px_40px_rgba(16,32,68,0.07)] space-y-4">
                 <h3 className="font-display text-sm font-semibold text-[#141A12]">
                   Generation Summary
                 </h3>
@@ -562,13 +495,22 @@ export default function GenerateJobPage() {
                     </>
                   )}
                   <div className="flex items-center justify-between">
-                    <dt className="text-[#141A12]/60">Video Storage</dt>
-                    <dd className="text-[#141A12]">Permanent cloud storage</dd>
+                    <dt className="text-[#141A12]/60">Storage</dt>
+                    <dd className="text-[#141A12] font-medium">Permanent (Your Videos)</dd>
                   </div>
                 </dl>
 
-                <div className="border-t border-black/[0.07] pt-3 text-xs text-[#141A12]/65 leading-relaxed">
-                  If the worker stops or cancels before completion, tokens are refunded automatically.
+                <div className="border-t border-black/[0.07] pt-3 text-xs text-[#141A12]/65 leading-relaxed space-y-2">
+                  <p>
+                    Generation continues safely in the background if you navigate away or close this tab. Progress is also visible in{' '}
+                    <Link href="/your-videos" className="text-[#2B74E4] hover:underline font-medium">
+                      Your Videos
+                    </Link>
+                    .
+                  </p>
+                  <p>
+                    If the worker stops before completion, unused tokens are refunded automatically.
+                  </p>
                 </div>
               </aside>
             </motion.section>

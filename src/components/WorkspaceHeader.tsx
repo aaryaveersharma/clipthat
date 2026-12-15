@@ -6,7 +6,7 @@ import { Coins, Menu } from 'lucide-react';
 import { formatTokenCount } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { UserAvatar } from '@/src/components/UserAvatar';
-import { BrandLogo } from '@/src/components/BrandLogo';
+import { EditableLogo } from '@/src/components/EditableLogo';
 import { useNavbarScrollVisibility } from '@/src/hooks/useNavbarScrollVisibility';
 
 interface WorkspaceHeaderProps {
@@ -32,30 +32,25 @@ export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHea
           {onToggleMenu && (
             <button
               type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleMenu();
-              }}
+              onClick={onToggleMenu}
               aria-expanded={menuOpen}
               aria-label={menuOpen ? 'Close workspace menu' : 'Open workspace menu'}
-              className="group relative z-50 h-16 w-16 -ml-4 -mr-4 flex shrink-0 cursor-pointer items-center justify-center text-[#141A12]"
+              className="h-10 w-10 rounded-xl border border-white/35 bg-white/88 hover:bg-white text-[#141A12] flex items-center justify-center shadow-sm transition-colors shrink-0 cursor-pointer"
             >
-              <span
-                aria-hidden="true"
-                className="absolute h-12 w-12 rounded-xl border border-white/35 bg-white/88 shadow-sm transition-colors group-hover:bg-white"
-              />
-              <Menu className="relative z-10 h-4 w-4" />
+              <Menu className="w-4 h-4" />
             </button>
           )}
 
           <Link
-            href="/dashboard"
+            href={user ? '/dashboard' : '/'}
             className="inline-flex items-center py-1 transition-opacity hover:opacity-90 shrink-0"
           >
-            <BrandLogo
-              placement="workspace_header"
-              src="/assets/clipthat-logo-white.png"
+            <EditableLogo
+              placement="workspace-header-white"
+              defaultSrc="/assets/clipthat-logo-white.png"
               alt="ClipThat"
+              width={2172}
+              height={724}
               className="h-9 sm:h-10 w-auto object-contain block"
             />
           </Link>

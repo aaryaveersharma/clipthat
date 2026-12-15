@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowRight,
+  Clock,
   Film,
   Loader2,
   RotateCcw,
@@ -30,40 +31,50 @@ function formatTimestamp(iso: string): string {
 function getDisplayStatus(gen: GenerationHistoryRecord): {
   label: string;
   accentClass: string;
-  isAvailable: boolean;
+  isDownloadWindowActive: boolean;
 } {
+  const now = Date.now();
+  const expMs = gen.expiresAt ? Date.parse(gen.expiresAt) : null;
+
   if (gen.status === 'processing') {
     return {
       label: 'In progress',
       accentClass: 'text-amber-700',
-      isAvailable: false,
+      isDownloadWindowActive: false,
     };
   }
   if (gen.status === 'completed') {
+    if (expMs && expMs > now) {
+      return {
+        label: 'Ready to download',
+        accentClass: 'text-emerald-700',
+        isDownloadWindowActive: true,
+      };
+    }
     return {
-      label: 'Ready to download',
-      accentClass: 'text-emerald-700',
-      isAvailable: true,
+      label: 'Expired · Temporary files removed',
+      accentClass: 'text-[#141A12]/55',
+      isDownloadWindowActive: false,
     };
   }
   if (gen.status === 'expired') {
     return {
-      label: 'Files unavailable',
+      label: 'Expired · Temporary files removed',
       accentClass: 'text-[#141A12]/55',
-      isAvailable: false,
+      isDownloadWindowActive: false,
     };
   }
   if (gen.status === 'cancelled') {
     return {
       label: 'Cancelled · Tokens refunded',
       accentClass: 'text-[#141A12]/75',
-      isAvailable: false,
+      isDownloadWindowActive: false,
     };
   }
   return {
     label: 'Failed · Tokens refunded',
     accentClass: 'text-red-600',
-    isAvailable: false,
+    isDownloadWindowActive: false,
   };
 }
 
@@ -73,6 +84,7 @@ export default function GenerationsPage() {
   const [generations, setGenerations] = useState<GenerationHistoryRecord[]>([]);
   const [fetching, setFetching] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (!loading && !user) {
@@ -97,6 +109,11 @@ export default function GenerationsPage() {
         .finally(() => setFetching(false));
     }
   }, [loading, user, router]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 10000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const stats = useMemo(() => {
     let totalShorts = 0;
@@ -194,6 +211,11 @@ export default function GenerationsPage() {
           <div className="space-y-4">
             {generations.map((gen) => {
               const display = getDisplayStatus(gen);
+              const expMs = gen.expiresAt ? Date.parse(gen.expiresAt) : null;
+              const remainingSec =
+                display.isDownloadWindowActive && expMs
+                  ? Math.max(0, Math.ceil((expMs - nowMs) / 1000))
+                  : 0;
               const netCost = Math.max(
                 0,
                 (gen.tokensChargedMillitokens || 0) - (gen.tokensRefundedMillitokens || 0)
@@ -214,6 +236,16 @@ export default function GenerationsPage() {
                         <span className="text-[#141A12]/60 tabular-nums">
                           {formatTimestamp(gen.createdAt)}
                         </span>
+                        {display.isDownloadWindowActive && remainingSec > 0 && (
+                          <>
+                            <span className="text-[#141A12]/30">·</span>
+                            <span className="text-amber-700 font-mono tabular-nums inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              {Math.floor(remainingSec / 60)}:
+                              {String(remainingSec % 60).padStart(2, '0')} left
+                            </span>
+                          </>
+                        )}
                       </div>
 
                       <p className="text-sm sm:text-base font-medium text-[#141A12] truncate">
@@ -222,7 +254,7 @@ export default function GenerationsPage() {
                     </div>
 
                     <div className="flex items-center gap-2.5 shrink-0">
-                      {(gen.status === 'processing' || display.isAvailable) && (
+                      {(gen.status === 'processing' || display.isDownloadWindowActive) && (
                         <Link
                           href={`/generate/${gen.jobId}`}
                           className="btn-clipthat-black text-xs"
@@ -275,14 +307,15 @@ export default function GenerationsPage() {
                     </span>
                   </div>
 
-                  {gen.status === 'expired' && (
-                    <div className="flex items-center gap-2 text-xs text-[#141A12]/55 pt-1">
-                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        Video files are unavailable. Generation details and ledger records remain saved.
-                      </span>
-                    </div>
-                  )}
+                  {!display.isDownloadWindowActive &&
+                    (gen.status === 'completed' || gen.status === 'expired') && (
+                      <div className="flex items-center gap-2 text-xs text-[#141A12]/55 pt-1">
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Temporary 5-minute video files have been deleted automatically. Ledger &amp; metadata remain saved.
+                        </span>
+                      </div>
+                    )}
                 </article>
               );
             })}

@@ -22,9 +22,9 @@ import {
 } from 'lucide-react';
 import { savePendingUrl, useAuth } from '@/src/components/AuthProvider';
 import { WhyChooseUsWheel } from '@/src/components/WhyChooseUsWheel';
-import { BrandCollageSection } from '@/src/components/BrandCollageSection';
-import { BrandLogo } from '@/src/components/BrandLogo';
+import { LandingReferSection } from '@/src/components/LandingReferSection';
 import { RevealFooter } from '@/src/components/RevealFooter';
+import { EditableLogo } from '@/src/components/EditableLogo';
 import { useNavbarScrollVisibility } from '@/src/hooks/useNavbarScrollVisibility';
 import {
   formatVideoDuration,
@@ -230,10 +230,12 @@ export default function ClipThatHomePage() {
                 aria-label="ClipThat Home"
                 className="flex items-center py-1 pl-0.5 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#141A12]/30 rounded-lg"
               >
-                <BrandLogo
-                  placement="landing_navbar"
-                  src="/assets/clipthat-logo.png"
+                <EditableLogo
+                  placement="landing-header"
+                  defaultSrc="/assets/clipthat-logo.png"
                   alt="ClipThat"
+                  width={2172}
+                  height={724}
                   className="h-8 sm:h-9 w-auto object-contain block"
                 />
               </button>
@@ -285,6 +287,13 @@ export default function ClipThatHomePage() {
                         <span>{user ? 'Open Dashboard' : 'Get Started / Sign In'}</span>
                         <ArrowUp className="w-4 h-4 rotate-45" />
                       </Link>
+                      <Link
+                        href="/referral"
+                        onClick={() => setMenuOpen(false)}
+                        className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors min-h-[44px] flex items-center"
+                      >
+                        Refer &amp; Earn
+                      </Link>
                       <button
                         type="button"
                         onClick={() => {
@@ -308,6 +317,13 @@ export default function ClipThatHomePage() {
                         className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/80 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer min-h-[44px]"
                       >
                         Why Choose Us
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => scrollToSection('refer-and-earn')}
+                        className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/80 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer min-h-[44px]"
+                      >
+                        Refer &amp; Earn · Overview
                       </button>
                     </div>
                   </motion.div>
@@ -550,7 +566,7 @@ export default function ClipThatHomePage() {
           </section>
 
           <WhyChooseUsWheel />
-          <BrandCollageSection />
+          <LandingReferSection />
         </main>
       </div>
 

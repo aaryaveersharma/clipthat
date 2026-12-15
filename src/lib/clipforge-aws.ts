@@ -28,7 +28,7 @@ export const MAX_VIDEO_DURATION_SEC = 1800;
 export const FARGATE_HOURLY_TOTAL_USD = 0.09974;
 export const EGRESS_PER_GB_USD = 0.098;
 export const BEDROCK_TYPICAL_JOB_USD = 0.000246;
-export const MAX_JOB_WALL_MS = 10 * 60 * 1000;
+export const MAX_JOB_WALL_MS = 15 * 60 * 1000;
 
 export interface LiveSession {
   jobId: string;
@@ -47,11 +47,19 @@ export interface LiveSession {
   expiresAtMs?: number | null;
   retentionSeconds: number;
   stage: string;
+  lastSyncedStage?: string;
   wiped: boolean;
   costLogged: boolean;
   cookiesSynced: boolean;
   azureIngested?: boolean;
+  ingestionPromise?: Promise<{
+    success: boolean;
+    uploadedClips: number;
+    zipUploaded: boolean;
+    error?: string;
+  }>;
   youtubeUrl?: string;
+  uploadFilename?: string;
   tokensChargedMillitokens?: number;
   cancelled?: boolean;
   cancellationInProgress?: boolean;
@@ -583,7 +591,7 @@ export async function triggerFargateWipe(jobId: string, reason = 'Retention wind
     stage: 'wiped',
     zipReady: false,
     expiredAt: new Date().toISOString(),
-    message: 'Video files are unavailable.',
+    message: '5-minute temporary download window expired. Video files have been removed.',
   });
 
   liveJobs.delete(jobId);
@@ -703,44 +711,151 @@ export function startBackgroundSweeper(): void {
     g.__clipthatStore.sweeperRunning = true;
   }
 
-  const sweeperTimer = setInterval(async () => {
-    const now = Date.now();
-    for (const [jobId, session] of liveJobs.entries()) {
-      // Once ready, files are stored permanently in Azure Blob Storage - no deletion
-      if (session.stage === 'ready') {
-        continue;
-      }
+  let sweepActive = false;
 
-      if (
-        session.stage !== 'ready' &&
-        session.stage !== 'wiped' &&
-        session.stage !== 'cancelled' &&
-        session.stage !== 'failed'
-      ) {
-        if (now - session.lastHeartbeatMs > HEARTBEAT_TIMEOUT_MS && !session.cancellationInProgress) {
+  const sweeperTimer = setInterval(async () => {
+    if (sweepActive) return;
+    sweepActive = true;
+    try {
+      const now = Date.now();
+      const cfg = getEnvConfig();
+      const ecsReady = Boolean(cfg.accessKeyId && cfg.secretAccessKey);
+      const ecs = ecsReady ? makeEcsClient(cfg) : null;
+
+      for (const [jobId, session] of liveJobs.entries()) {
+        if (session.azureIngested || session.stage === 'cancelled' || session.stage === 'failed') {
+          if (now - session.startedAtMs > 15 * 60 * 1000) {
+            liveJobs.delete(jobId);
+          }
+          continue;
+        }
+
+        // Autonomous wall-clock ceiling guard
+        if (
+          session.stage !== 'ready' &&
+          now - session.startedAtMs > MAX_JOB_WALL_MS &&
+          !session.cancellationInProgress
+        ) {
           console.warn(
-            `[ABANDONMENT_WATCHDOG] Job ${jobId} abandoned. Halting Fargate task ${session.taskArn}...`
+            `[WALLCLOCK_WATCHDOG] Job ${jobId} exceeded 15-minute ceiling. Stopping Fargate task ${session.taskArn}...`
           );
-          await cancelJobSafely(jobId, 'ABANDONMENT: 60s frontend heartbeat timeout');
-        } else if (now - session.startedAtMs > MAX_JOB_WALL_MS && !session.cancellationInProgress) {
-          console.warn(
-            `[WALLCLOCK_WATCHDOG] Job ${jobId} exceeded 10-minute ceiling. Halting Fargate task ${session.taskArn}...`
-          );
-          await cancelJobSafely(jobId, 'WALLCLOCK: Exceeded 10-minute limit');
+          await cancelJobSafely(jobId, 'WALLCLOCK: Exceeded 15-minute processing limit');
+          continue;
+        }
+
+        if (!ecs) continue;
+
+        try {
+          // Resolve public IP autonomously even when no user browser is connected
+          if (!session.publicIp) {
+            const { status, publicIp, stoppedReason } = await resolveTaskStatusAndIp(
+              cfg,
+              ecs,
+              session.taskArn
+            );
+            if (status === 'STOPPED') {
+              if (session.userId) {
+                await refundTokensForJob({
+                  userId: session.userId,
+                  jobId,
+                  ratio: 1.0,
+                  reason: `Refunded: ${stoppedReason || 'Fargate task stopped unexpectedly'}`,
+                });
+              }
+              await updateGenerationRecord(jobId, {
+                status: 'failed',
+                stage: 'failed',
+                zipReady: false,
+                message: stoppedReason || 'Worker stopped unexpectedly.',
+              });
+              session.stage = 'failed';
+              liveJobs.delete(jobId);
+              continue;
+            }
+            if (publicIp) {
+              session.publicIp = publicIp;
+            } else {
+              continue;
+            }
+          }
+
+          if (session.inputMode === 'youtube' && !session.cookiesSynced) {
+            await syncCookiesIfNeeded(session, cfg);
+          }
+
+          // Autonomous status poll on Fargate worker so background jobs finish & upload to Azure even if browser closed
+          const res = await fetch(`http://${session.publicIp}:8080/internal/status`, {
+            headers: { 'X-Job-Token': session.jobToken },
+            signal: AbortSignal.timeout(3500),
+          });
+          if (!res.ok) continue;
+
+          const data = (await res.json()) as LiveJobStatus;
+          session.stage = data.stage || session.stage;
+          recordCostAudit(data, session);
+
+          if (data.stage === 'ready') {
+            const { ensureOutputsIngested } = await import('@/src/lib/azure-ingestion');
+            await ensureOutputsIngested(session, data);
+          } else if (data.stage === 'failed') {
+            if (session.userId) {
+              await refundTokensForJob({
+                userId: session.userId,
+                jobId,
+                ratio:
+                  typeof data.credits_refund_ratio === 'number'
+                    ? data.credits_refund_ratio
+                    : 1.0,
+                reason: `Refunded: ${data.error || data.message || 'Generation failed'}`,
+              });
+            }
+            await updateGenerationRecord(jobId, {
+              status: 'failed',
+              stage: 'failed',
+              zipReady: false,
+              message: data.error || data.message || 'Generation failed.',
+            });
+            session.stage = 'failed';
+            liveJobs.delete(jobId);
+          } else if (session.lastSyncedStage !== session.stage) {
+            session.lastSyncedStage = session.stage;
+            await updateGenerationRecord(jobId, {
+              stage: session.stage,
+              message: data.message,
+              generatedShorts: data.generated_shorts ?? 0,
+            });
+          }
+        } catch {
+          // Check whether task stopped unexpectedly in background
+          try {
+            const { status, stoppedReason } = await resolveTaskStatusAndIp(cfg, ecs, session.taskArn);
+            if (status === 'STOPPED' && !session.azureIngested) {
+              if (session.userId) {
+                await refundTokensForJob({
+                  userId: session.userId,
+                  jobId,
+                  ratio: 1.0,
+                  reason: `Refunded: ${stoppedReason || 'Worker exited before completion'}`,
+                });
+              }
+              await updateGenerationRecord(jobId, {
+                status: 'failed',
+                stage: 'failed',
+                zipReady: false,
+                message: stoppedReason || 'Worker exited before completion.',
+              });
+              session.stage = 'failed';
+              liveJobs.delete(jobId);
+            }
+          } catch {
+            // Transient ECS describe error; retry next cycle
+          }
         }
       }
-
-      if (
-        (session.wiped ||
-          session.stage === 'wiped' ||
-          session.stage === 'cancelled' ||
-          session.stage === 'failed') &&
-        now - session.startedAtMs > 15 * 60 * 1000
-      ) {
-        liveJobs.delete(jobId);
-      }
+    } finally {
+      sweepActive = false;
     }
-  }, 5000);
+  }, 4000);
 
   if (typeof sweeperTimer.unref === 'function') {
     sweeperTimer.unref();

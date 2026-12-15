@@ -20,7 +20,7 @@ import {
 import { formatTokenCount } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { UserAvatar } from '@/src/components/UserAvatar';
-import { BrandLogo } from '@/src/components/BrandLogo';
+import { EditableLogo } from '@/src/components/EditableLogo';
 
 interface DashboardDrawerProps {
   open: boolean;
@@ -56,7 +56,7 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
   ];
 
   const secondaryItems = [
-    { href: 'mailto:contact@clipthat.in', label: 'Contact', icon: Mail },
+    { href: 'mailto:contact@clipthat.in', label: 'Contact', icon: Mail, external: true },
     { href: '/support', label: 'Creator Guide', icon: HelpCircle },
     { href: '/settings', label: 'Account Settings', icon: Settings },
     ...(adminSession?.authenticated
@@ -76,14 +76,16 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
       <div className="flex flex-col min-h-0 overflow-y-auto">
         <div className="px-4 h-16 flex items-center justify-between border-b border-white/[0.06]">
           <Link
-            href="/dashboard"
+            href="/"
             onClick={onClose}
             className="inline-flex items-center py-1 hover:opacity-90 transition-opacity"
           >
-            <BrandLogo
-              placement="workspace_menu"
-              src="/assets/clipthat-logo-white.png"
+            <EditableLogo
+              placement="drawer-white"
+              defaultSrc="/assets/clipthat-logo-white.png"
               alt="ClipThat"
+              width={2172}
+              height={724}
               className="h-8 sm:h-9 w-auto object-contain block"
             />
           </Link>
@@ -125,12 +127,13 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
         <nav className="px-3 space-y-1" aria-label="Account and Support Links">
           {secondaryItems.map((item) => {
             const Icon = item.icon;
-            const active = pathname === item.href || pathname.startsWith(item.href + '/');
+            const active = !item.external && (pathname === item.href || pathname.startsWith(item.href + '/'));
             return (
-              <Link
+              <a
                 key={item.href}
                 href={item.href}
-                onClick={onClose}
+                {...(item.external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                onClick={item.external ? undefined : onClose}
                 className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[14px] font-medium transition-colors min-h-[44px] whitespace-nowrap ${
                   active
                     ? 'bg-white text-[#101114] shadow-sm'
@@ -139,7 +142,7 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
               >
                 <Icon className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
                 <span className="truncate">{item.label}</span>
-              </Link>
+              </a>
             );
           })}
         </nav>

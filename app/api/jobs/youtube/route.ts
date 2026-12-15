@@ -217,6 +217,8 @@ export async function POST(request: Request) {
       taskArn,
       publicIp: null,
       inputMode: 'youtube',
+      youtubeUrl: canonicalUrl,
+      tokensChargedMillitokens: requiredMillitokens,
       requestedShorts,
       subtitleSettings,
       costEstimateUsd: costPlan.estimatedUsd,

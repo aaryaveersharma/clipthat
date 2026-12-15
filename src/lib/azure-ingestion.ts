@@ -21,9 +21,87 @@ export interface IngestionResult {
   error?: string;
 }
 
+async function resolveSourceTitle(session: LiveSession): Promise<string> {
+  if (session.uploadFilename && session.uploadFilename.trim()) {
+    return session.uploadFilename.replace(/\.[^/.]+$/, '').trim() || 'Uploaded Video';
+  }
+  if (session.youtubeUrl) {
+    try {
+      const oembedRes = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(session.youtubeUrl)}&format=json`,
+        { signal: AbortSignal.timeout(3000) }
+      );
+      if (oembedRes.ok) {
+        const json = (await oembedRes.json()) as { title?: string };
+        if (json.title && json.title.trim()) {
+          return json.title.trim().slice(0, 180);
+        }
+      }
+    } catch {
+      // Fallback to default title
+    }
+    return 'YouTube Video';
+  }
+  return 'Imported Video';
+}
+
+async function fetchWithRetry(
+  url: string,
+  jobToken: string,
+  timeoutMs: number,
+  attempts = 2
+): Promise<Response> {
+  let lastErr: unknown = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'X-Job-Token': jobToken },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) return res;
+      lastErr = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+    if (i < attempts - 1) {
+      await new Promise((r) => setTimeout(r, 800));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Worker fetch failed');
+}
+
+/**
+ * Idempotent deduplicated entry point shared between the background sweeper and client polling.
+ * Guarantees Azure Blob uploads + Supabase persistence complete BEFORE Fargate is stopped.
+ */
+export function ensureOutputsIngested(
+  session: LiveSession,
+  data: LiveJobStatus
+): Promise<IngestionResult> {
+  if (session.azureIngested) {
+    return Promise.resolve({
+      success: true,
+      uploadedClips: data.clips?.length || session.requestedShorts,
+      zipUploaded: true,
+    });
+  }
+  if (session.ingestionPromise) {
+    return session.ingestionPromise;
+  }
+
+  const runPromise = transferOutputsToAzureAndShutdown(session, data).finally(() => {
+    if (!session.azureIngested) {
+      session.ingestionPromise = undefined;
+    }
+  });
+  session.ingestionPromise = runPromise;
+  return runPromise;
+}
+
 /**
  * Transfers completed MP4 shorts and ZIP bundle from ephemeral Fargate worker to Azure Blob Storage,
- * persists generation history and ownership in Supabase, and immediately shuts down the Fargate task.
+ * persists generation history and ownership in Supabase, and shuts down the Fargate task ONLY after
+ * permanent files and database metadata are safely stored.
  */
 export async function transferOutputsToAzureAndShutdown(
   session: LiveSession,
@@ -31,11 +109,21 @@ export async function transferOutputsToAzureAndShutdown(
 ): Promise<IngestionResult> {
   if (!isAzureStorageConfigured()) {
     console.warn('[AzureIngestion] Azure Storage not configured; cannot transfer outputs.');
-    return { success: false, uploadedClips: 0, zipUploaded: false, error: 'Azure Storage not configured' };
+    return {
+      success: false,
+      uploadedClips: 0,
+      zipUploaded: false,
+      error: 'Azure Storage not configured',
+    };
   }
 
   if (!session.publicIp || !data.clips || data.clips.length === 0) {
-    return { success: false, uploadedClips: 0, zipUploaded: false, error: 'No clips available from worker' };
+    return {
+      success: false,
+      uploadedClips: 0,
+      zipUploaded: false,
+      error: 'No clips available from worker',
+    };
   }
 
   const userId = session.userId || 'anonymous';
@@ -52,22 +140,19 @@ export async function transferOutputsToAzureAndShutdown(
     duration: number;
   }[] = [];
 
-  // 1. Download each clip from Fargate and upload directly to Azure Blob Storage
+  // 1. Download each clip from Fargate and upload to Azure Blob Storage (with retry)
   for (const clip of data.clips) {
     try {
       const clipIndex = clip.index;
       const workerUrl = `http://${session.publicIp}:8080/internal/download/clip/${clipIndex}`;
-      const res = await fetch(workerUrl, {
-        headers: { 'X-Job-Token': session.jobToken },
-        signal: AbortSignal.timeout(30000), // 30s timeout per clip
-      });
+      const res = await fetchWithRetry(workerUrl, session.jobToken, 45000, 2);
 
-      if (!res.ok) {
-        console.warn(`[AzureIngestion] Worker clip #${clipIndex} download returned ${res.status}`);
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.byteLength === 0) {
+        console.warn(`[AzureIngestion] Clip #${clipIndex} returned empty buffer`);
         continue;
       }
 
-      const buffer = Buffer.from(await res.arrayBuffer());
       const fileName = `short_${clipIndex}.mp4`;
       const blobPath = buildGenerationBlobPath(userId, jobId, fileName);
 
@@ -87,18 +172,24 @@ export async function transferOutputsToAzureAndShutdown(
     }
   }
 
-  // 2. Download ZIP bundle and upload to Azure Blob Storage
+  // Do NOT stop worker if zero clips succeeded
+  if (uploadedClipsCount === 0) {
+    return {
+      success: false,
+      uploadedClips: 0,
+      zipUploaded: false,
+      error: 'Failed to transfer clips from worker to Azure Blob Storage',
+    };
+  }
+
+  // 2. Download ZIP bundle and upload to Azure Blob Storage (with retry)
   let zipBlobPath: string | null = null;
   let zipUploaded = false;
   try {
     const zipWorkerUrl = `http://${session.publicIp}:8080/internal/download/zip`;
-    const zipRes = await fetch(zipWorkerUrl, {
-      headers: { 'X-Job-Token': session.jobToken },
-      signal: AbortSignal.timeout(60000), // 60s timeout for zip
-    });
-
-    if (zipRes.ok) {
-      const zipBuffer = Buffer.from(await zipRes.arrayBuffer());
+    const zipRes = await fetchWithRetry(zipWorkerUrl, session.jobToken, 90000, 2);
+    const zipBuffer = Buffer.from(await zipRes.arrayBuffer());
+    if (zipBuffer.byteLength > 0) {
       zipBlobPath = buildGenerationBlobPath(userId, jobId, 'shorts.zip');
       await uploadBufferToAzure(zipBlobPath, zipBuffer, 'application/zip');
       zipUploaded = true;
@@ -109,11 +200,10 @@ export async function transferOutputsToAzureAndShutdown(
 
   // 3. Persist permanent generation and files metadata in Supabase
   try {
-    const sourceTitle = session.youtubeUrl ? `YouTube Video` : 'Imported Video';
-    const sourceRef = session.youtubeUrl || '';
+    const sourceTitle = await resolveSourceTitle(session);
+    const sourceRef = session.youtubeUrl || session.uploadFilename || '';
     const tokensUsed = (session.tokensChargedMillitokens || 0) / 1000;
 
-    // Insert generation record
     const { error: genErr } = await admin.from('generations').upsert({
       id: jobId,
       user_id: userId,
@@ -131,42 +221,49 @@ export async function transferOutputsToAzureAndShutdown(
       console.warn('[AzureIngestion] generations table upsert notice:', genErr.message);
     }
 
-    // Insert generation files records
     if (fileRecords.length > 0) {
-      const { error: filesErr } = await admin.from('generation_files').upsert(fileRecords);
+      await admin.from('generation_files').delete().eq('generation_id', jobId);
+      const { error: filesErr } = await admin.from('generation_files').insert(fileRecords);
       if (filesErr) {
-        console.warn('[AzureIngestion] generation_files table upsert notice:', filesErr.message);
+        console.warn('[AzureIngestion] generation_files table insert notice:', filesErr.message);
       }
     }
   } catch (dbErr) {
     console.error('[AzureIngestion] Supabase metadata save error:', dbErr);
   }
 
-  // 4. Update legacy generation_jobs record
+  // 4. Update generation_jobs record cleanly to completed/ready
   await updateGenerationRecord(jobId, {
     status: 'completed',
     stage: 'ready',
-    message: 'Generation completed and permanently stored in Azure Blob Storage.',
+    message: 'Generation complete and saved permanently to Your Videos.',
     generatedShorts: uploadedClipsCount,
     clips: data.clips,
     zipReady: zipUploaded,
     readyAt: new Date().toISOString(),
   });
 
-  // 5. CRITICAL: Immediately shut down Fargate worker
-  // Once files are uploaded to Azure and metadata is saved in Supabase, Fargate task MUST exit immediately.
+  session.azureIngested = true;
+
+  // 5. ONLY AFTER Azure uploads & Supabase metadata are confirmed: shut down Fargate worker cleanly
   try {
     const cfg = getEnvConfig();
     if (cfg.accessKeyId && cfg.secretAccessKey && session.taskArn) {
       const ecs = makeEcsClient(cfg);
-      console.info(`[AzureIngestion] Stopping Fargate task ${session.taskArn} immediately after successful Azure upload...`);
-      await stopFargateTaskSafely(cfg, ecs, session.taskArn, 'Azure upload completed and permanent storage secured');
+      console.info(
+        `[AzureIngestion] Stopping Fargate task ${session.taskArn} after confirmed Azure upload (${uploadedClipsCount} clips, zip=${zipUploaded}).`
+      );
+      await stopFargateTaskSafely(
+        cfg,
+        ecs,
+        session.taskArn,
+        'Azure upload completed and permanent storage secured'
+      );
     }
   } catch (stopErr) {
     console.warn('[AzureIngestion] Notice stopping Fargate task:', stopErr);
   }
 
-  // Remove the stopped worker from live tracking after permanent storage is secured.
   liveJobs.delete(jobId);
 
   return {

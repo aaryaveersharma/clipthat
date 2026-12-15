@@ -41,8 +41,12 @@ export function sanitizeNextPath(rawNext: string | null | undefined): string {
   if (!rawNext || typeof rawNext !== 'string') return '/dashboard';
   const trimmed = rawNext.trim();
   if (
+    trimmed.startsWith('/') &&
     !trimmed.startsWith('//') &&
-    (trimmed === '/dashboard' || trimmed.startsWith('/dashboard?') || trimmed.startsWith('/dashboard#'))
+    trimmed !== '/' &&
+    !trimmed.startsWith('/settings') &&
+    !trimmed.startsWith('/auth') &&
+    !trimmed.startsWith('/signup')
   ) {
     return trimmed;
   }

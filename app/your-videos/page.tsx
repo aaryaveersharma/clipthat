@@ -1,8 +1,10 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  AlertCircle,
+  ArrowRight,
   Download,
   Film,
   FolderArchive,
@@ -11,10 +13,10 @@ import {
   Play,
   RotateCw,
   Sparkles,
-  Video,
   X,
 } from 'lucide-react';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import { triggerClipThatDownload, useDownloadToast } from '@/src/components/DownloadToastProvider';
 import type { UserGenerationItem, GenerationFileItem } from '@/app/api/videos/history/route';
 
 type TimeFilter = 'all' | 'today' | 'week' | 'month';
@@ -83,28 +85,51 @@ export default function YourVideosPage() {
   const [filter, setFilter] = useState<TimeFilter>('all');
   const [activeModalGen, setActiveModalGen] = useState<UserGenerationItem | null>(null);
   const [activePreviewFile, setActivePreviewFile] = useState<GenerationFileItem | null>(null);
+  const { showDownloadToast, showErrorToast } = useDownloadToast();
 
-  const fetchHistory = async () => {
-    setLoading(true);
-    setError('');
+  const fetchHistory = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
-      const res = await fetch('/api/videos/history');
+      const res = await fetch('/api/videos/history', { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Failed to load video library.');
+        if (!silent) {
+          setError(data.error || 'Failed to load video library.');
+        }
         return;
       }
       setGenerations(data.generations || []);
     } catch {
-      setError('Unable to connect to the video history server.');
+      if (!silent) {
+        setError('Unable to connect to the video history server.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchHistory();
-  }, []);
+    void fetchHistory(false);
+  }, [fetchHistory]);
+
+  const hasProcessingJobs = useMemo(
+    () => generations.some((g) => g.status === 'processing'),
+    [generations]
+  );
+
+  // Silent background refresh whenever at least one job is actively generating
+  useEffect(() => {
+    if (!hasProcessingJobs) return;
+    const id = window.setInterval(() => {
+      void fetchHistory(true);
+    }, 4000);
+    return () => window.clearInterval(id);
+  }, [hasProcessingJobs, fetchHistory]);
 
   // Filtered generations
   const filteredGenerations = useMemo(() => {
@@ -135,17 +160,12 @@ export default function YourVideosPage() {
   return (
     <WorkspaceShell>
       <main className="flex-1 mx-auto w-full max-w-[1160px] px-4 sm:px-6 py-8 sm:py-12 text-[#141A12]">
-        {/* Header */}
+        {/* Header — plain clean heading */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
           <div>
-            <div className="flex items-center gap-2.5">
-              <div className="h-9 w-9 rounded-xl bg-white/20 backdrop-blur-sm border border-white/30 text-white flex items-center justify-center shadow-xs">
-                <Video className="w-5 h-5 text-white" />
-              </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-[-0.025em] text-white drop-shadow-[0_2px_10px_rgba(12,24,60,0.18)]">
-                Your Videos
-              </h1>
-            </div>
+            <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-[-0.025em] text-white drop-shadow-[0_2px_10px_rgba(12,24,60,0.18)]">
+              Your Videos
+            </h1>
             <p className="mt-1 text-sm text-white/80 max-w-xl">
               Permanently stored vertical Shorts generated for your account via Azure Blob Storage.
             </p>
@@ -154,7 +174,7 @@ export default function YourVideosPage() {
           <div className="flex items-center gap-2 shrink-0">
             <Link
               href="/dashboard"
-              className="btn-clipthat-blue text-xs font-semibold px-4 py-2"
+              className="btn-clipthat-blue text-xs font-semibold px-4 py-2 inline-flex items-center gap-1.5"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>New Generation</span>
@@ -214,7 +234,7 @@ export default function YourVideosPage() {
         {loading && (
           <div className="py-20 flex flex-col items-center justify-center text-white/80 space-y-3">
             <Loader2 className="w-8 h-8 animate-spin text-white" />
-            <p className="text-sm font-medium">Loading your video library from Azure...</p>
+            <p className="text-sm font-medium">Loading your video library...</p>
           </div>
         )}
 
@@ -224,7 +244,7 @@ export default function YourVideosPage() {
             <p className="text-sm text-red-700 font-medium mb-3">{error}</p>
             <button
               type="button"
-              onClick={fetchHistory}
+              onClick={() => void fetchHistory(false)}
               className="btn-clipthat-blue text-xs font-semibold px-4 py-2 inline-flex items-center gap-1.5"
             >
               <RotateCw className="w-3.5 h-3.5" />
@@ -245,8 +265,8 @@ export default function YourVideosPage() {
                 : `No videos found for ${filter === 'today' ? 'today' : filter === 'week' ? 'this week' : 'this month'}`}
             </h3>
             <p className="text-sm text-[#141A12]/65 max-w-md mx-auto mb-6">
-              When you submit a YouTube link or upload a video on the Dashboard, your completed vertical
-              Shorts will be saved here permanently.
+              When you submit a YouTube link or upload a video on the Dashboard, your active and completed vertical
+              Shorts will appear here.
             </p>
             <Link href="/dashboard" className="btn-clipthat-blue text-sm font-semibold px-6 py-2.5">
               Go to Dashboard
@@ -257,66 +277,146 @@ export default function YourVideosPage() {
         {/* Generations Grid */}
         {!loading && !error && filteredGenerations.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredGenerations.map((gen) => (
-              <div
-                key={gen.id}
-                className="group rounded-2xl border border-white/40 bg-white/85 hover:bg-white backdrop-blur-md p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-3 mb-2.5">
-                    <div className="h-8 w-8 rounded-lg bg-[#0D62EB]/10 text-[#0D62EB] flex items-center justify-center shrink-0">
-                      <Layers className="w-4 h-4" />
+            {filteredGenerations.map((gen) => {
+              const isProcessing = gen.status === 'processing';
+              const isFailed = gen.status === 'failed';
+
+              return (
+                <div
+                  key={gen.id}
+                  className="group rounded-2xl border border-white/40 bg-white/90 hover:bg-white backdrop-blur-md p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-3 mb-2.5">
+                      <div
+                        className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${
+                          isProcessing
+                            ? 'bg-amber-50 text-amber-600'
+                            : isFailed
+                              ? 'bg-red-50 text-red-600'
+                              : 'bg-[#0D62EB]/10 text-[#0D62EB]'
+                        }`}
+                      >
+                        {isProcessing ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : isFailed ? (
+                          <AlertCircle className="w-4 h-4" />
+                        ) : (
+                          <Layers className="w-4 h-4" />
+                        )}
+                      </div>
+
+                      {isProcessing ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">
+                          Generating...
+                        </span>
+                      ) : isFailed ? (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-red-100 text-red-800">
+                          Failed · Refunded
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800">
+                          {gen.shortsCount} Shorts
+                        </span>
+                      )}
                     </div>
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800">
-                      {gen.shortsCount} Shorts
-                    </span>
+
+                    <h3
+                      className="font-display text-base font-semibold text-[#141A12] line-clamp-2 mb-1"
+                      title={gen.sourceTitle}
+                    >
+                      {gen.sourceTitle}
+                    </h3>
+
+                    <p className="text-xs text-[#141A12]/55 mb-2">{formatDate(gen.createdAt)}</p>
+
+                    {isProcessing && (
+                      <div className="mt-2 mb-3 rounded-lg bg-[#EEF4FF] border border-[#2B74E4]/20 px-3 py-2">
+                        <p className="text-xs font-medium text-[#1E3A8A]">
+                          Your video is being generated. Please wait.
+                        </p>
+                      </div>
+                    )}
+
+                    {isFailed && (
+                      <div className="mt-2 mb-3 rounded-lg bg-red-50 border border-red-200 px-3 py-2">
+                        <p className="text-xs text-red-700">
+                          {gen.progressMessage || 'Generation could not complete. Unused tokens were refunded.'}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
-                  <h3
-                    className="font-display text-base font-semibold text-[#141A12] line-clamp-2 mb-1"
-                    title={gen.sourceTitle}
-                  >
-                    {gen.sourceTitle}
-                  </h3>
+                  {isProcessing ? (
+                    <div className="pt-4 border-t border-black/[0.06] flex items-center justify-between gap-2">
+                      <Link
+                        href={`/generate/${encodeURIComponent(gen.id)}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0D62EB] hover:bg-[#0b53c7] text-white text-xs font-semibold shadow-xs transition-colors"
+                      >
+                        <span>View Progress</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </Link>
+                      <span className="text-[11px] text-[#141A12]/55 tabular-nums">
+                        {gen.requestedShorts || gen.shortsCount} requested
+                      </span>
+                    </div>
+                  ) : isFailed ? (
+                    <div className="pt-4 border-t border-black/[0.06] flex items-center justify-end">
+                      <Link
+                        href="/dashboard"
+                        className="text-xs font-semibold text-[#0D62EB] hover:underline inline-flex items-center gap-1"
+                      >
+                        <span>Try New Video</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </Link>
+                    </div>
+                  ) : (
+                    <div className="pt-4 border-t border-black/[0.06] flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveModalGen(gen);
+                          setActivePreviewFile(gen.files[0] || null);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0D62EB] hover:bg-[#0b53c7] text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>View Shorts</span>
+                      </button>
 
-                  <p className="text-xs text-[#141A12]/55 mb-3">{formatDate(gen.createdAt)}</p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void triggerClipThatDownload({
+                            url:
+                              gen.zipDownloadUrl ||
+                              `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`,
+                            filename: `clipthat_${gen.id.slice(0, 8)}_shorts.zip`,
+                            showDownloadToast,
+                            showErrorToast,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/[0.06] hover:bg-black/[0.1] text-[#141A12] text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        <FolderArchive className="w-3.5 h-3.5" />
+                        <span>Download ZIP</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
-
-                <div className="pt-4 border-t border-black/[0.06] flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveModalGen(gen);
-                      setActivePreviewFile(gen.files[0] || null);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0D62EB] hover:bg-[#0b53c7] text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>View Shorts</span>
-                  </button>
-
-                  <a
-                    href={gen.zipDownloadUrl || `/api/videos/${gen.id}/download?type=zip`}
-                    download={`clipthat_${gen.id}_shorts.zip`}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/[0.06] hover:bg-black/[0.1] text-[#141A12] text-xs font-medium transition-colors cursor-pointer"
-                  >
-                    <FolderArchive className="w-3.5 h-3.5" />
-                    <span>Download ZIP</span>
-                  </a>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
-        {/* Modal Video Player & Short Selector */}
+        {/* Modal Video Player & Short Selector — Strict Non-Overlapping Vertical Layout */}
         {activeModalGen && (
-          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
-            <div className="relative w-full max-w-3xl rounded-3xl bg-[#101114] text-white border border-white/15 p-6 shadow-2xl flex flex-col max-h-[90vh]">
-              {/* Modal Header */}
+          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
+            <div className="relative w-full max-w-xl rounded-3xl bg-[#101114] text-white border border-white/15 p-5 sm:p-6 shadow-2xl flex flex-col max-h-[92vh]">
+              {/* 1. Header */}
               <div className="flex items-start justify-between gap-4 pb-4 border-b border-white/10 shrink-0">
                 <div className="min-w-0">
-                  <h3 className="font-display text-lg font-semibold truncate text-white">
+                  <h3 className="font-display text-base sm:text-lg font-semibold truncate text-white">
                     {activeModalGen.sourceTitle}
                   </h3>
                   <p className="text-xs text-white/60 mt-0.5">
@@ -330,94 +430,111 @@ export default function YourVideosPage() {
                     setActiveModalGen(null);
                     setActivePreviewFile(null);
                   }}
+                  aria-label="Close Shorts modal"
                   className="h-8 w-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Modal Body */}
-              <div className="flex-1 min-h-0 overflow-y-auto py-5 grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
-                {/* Video Player */}
-                <div className="relative aspect-[9/16] max-h-[460px] mx-auto rounded-2xl overflow-hidden bg-black border border-white/15 flex items-center justify-center shadow-lg">
-                  {activePreviewFile ? (
-                    <video
-                      key={activePreviewFile.blobPath || activePreviewFile.previewUrl}
-                      src={activePreviewFile.previewUrl}
-                      controls
-                      autoPlay
-                      playsInline
-                      className="w-full h-full object-contain"
-                    />
-                  ) : (
-                    <p className="text-xs text-white/50">Select a Short to preview</p>
-                  )}
+              {/* 2. Scrollable Body: Dedicated Preview above Available Shorts List */}
+              <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+                {/* Preview Container */}
+                <div className="w-full py-4 border-b border-white/10 flex justify-center">
+                  <div className="relative aspect-[9/16] h-[235px] sm:h-[295px] rounded-2xl overflow-hidden bg-black border border-white/15 flex items-center justify-center shadow-lg">
+                    {activePreviewFile ? (
+                      <video
+                        key={activePreviewFile.blobPath || activePreviewFile.previewUrl}
+                        src={activePreviewFile.previewUrl}
+                        controls
+                        autoPlay
+                        playsInline
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <p className="text-xs text-white/50 px-4 text-center">
+                        Select a Short below to preview
+                      </p>
+                    )}
+                  </div>
                 </div>
 
-                {/* Shorts List & Actions */}
-                <div className="flex flex-col justify-between h-full space-y-4">
-                  <div>
-                    <h4 className="text-xs font-semibold text-white/70 uppercase tracking-wider mb-2.5">
-                      Available Shorts
-                    </h4>
-                    <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
-                      {activeModalGen.files.map((file, idx) => {
-                        const isSelected = activePreviewFile?.id === file.id;
-                        return (
-                          <div
-                            key={file.id}
-                            className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-3 ${
-                              isSelected
-                                ? 'bg-white/15 border-[#0D62EB]'
-                                : 'bg-white/5 border-white/10 hover:bg-white/10'
-                            }`}
+                {/* Available Shorts List — cleanly positioned strictly below the video preview */}
+                <div className="pt-4 pb-2">
+                  <h4 className="text-xs font-semibold text-white/70 uppercase tracking-wider mb-2.5">
+                    Available Shorts ({activeModalGen.files.length})
+                  </h4>
+                  <div className="space-y-2 max-h-[210px] overflow-y-auto pr-1">
+                    {activeModalGen.files.map((file, idx) => {
+                      const isSelected = activePreviewFile?.id === file.id;
+                      return (
+                        <div
+                          key={file.id}
+                          className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-3 ${
+                            isSelected
+                              ? 'bg-white/15 border-[#0D62EB]'
+                              : 'bg-white/5 border-white/10 hover:bg-white/10'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setActivePreviewFile(file)}
+                            className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
                           >
-                            <button
-                              type="button"
-                              onClick={() => setActivePreviewFile(file)}
-                              className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
+                            <div
+                              className={`h-7 w-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                isSelected ? 'bg-[#0D62EB] text-white' : 'bg-white/10 text-white/70'
+                              }`}
                             >
-                              <div
-                                className={`h-7 w-7 rounded-lg flex items-center justify-center shrink-0 ${
-                                  isSelected ? 'bg-[#0D62EB] text-white' : 'bg-white/10 text-white/70'
-                                }`}
-                              >
-                                <Play className="w-3.5 h-3.5 fill-current" />
-                              </div>
-                              <span className="text-sm font-medium truncate text-white">
-                                Short #{idx + 1}
-                              </span>
-                            </button>
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                            </div>
+                            <span className="text-sm font-medium truncate text-white">
+                              Short #{idx + 1}
+                            </span>
+                          </button>
 
-                            <a
-                              href={file.downloadUrl}
-                              download={file.fileName}
-                              className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0"
-                              title="Download MP4"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                            </a>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Complete ZIP download */}
-                  <div className="pt-3 border-t border-white/10">
-                    <a
-                      href={
-                        activeModalGen.zipDownloadUrl ||
-                        `/api/videos/${activeModalGen.id}/download?type=zip`
-                      }
-                      download={`clipthat_${activeModalGen.id}_shorts.zip`}
-                      className="btn-clipthat-blue w-full inline-flex items-center justify-center gap-2 text-sm py-2.5"
-                    >
-                      <FolderArchive className="w-4 h-4" />
-                      <span>Download All Shorts (ZIP)</span>
-                    </a>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void triggerClipThatDownload({
+                                url: file.downloadUrl,
+                                filename: file.fileName || `short_${idx + 1}.mp4`,
+                                showDownloadToast,
+                                showErrorToast,
+                              })
+                            }
+                            className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                            title="Download MP4"
+                            aria-label={`Download Short #${idx + 1}`}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
+              </div>
+
+              {/* 3. Sticky Footer ZIP Action */}
+              <div className="pt-4 mt-2 border-t border-white/10 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void triggerClipThatDownload({
+                      url:
+                        activeModalGen.zipDownloadUrl ||
+                        `/api/videos/${encodeURIComponent(activeModalGen.id)}/download?type=zip`,
+                      filename: `clipthat_${activeModalGen.id.slice(0, 8)}_shorts.zip`,
+                      showDownloadToast,
+                      showErrorToast,
+                    })
+                  }
+                  className="btn-clipthat-blue w-full inline-flex items-center justify-center gap-2 text-sm py-2.5 cursor-pointer"
+                >
+                  <FolderArchive className="w-4 h-4" />
+                  <span>Download All Shorts (ZIP)</span>
+                </button>
               </div>
             </div>
           </div>

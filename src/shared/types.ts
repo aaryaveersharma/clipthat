@@ -7,6 +7,8 @@ export interface ShortClipInfo {
   end_sec: number;
   duration_sec: number;
   size_bytes?: number;
+  preview_url?: string;
+  download_url?: string;
 }
 
 export interface SubtitleCustomization {
@@ -73,10 +75,11 @@ export interface LiveJobStatus {
   credits_refund_ratio?: number;
   cost_audit?: CostAudit | null;
   self_destruct_remaining_sec?: number | null;
-  retention_seconds?: number;
+  retention_seconds?: number | null;
   ready_at_ms?: number | null;
   expires_at_ms?: number | null;
   expired?: boolean;
+  permanent?: boolean;
   subtitle_settings?: SubtitleCustomization;
 }
 

@@ -318,8 +318,7 @@ export default function ClipperHubPage() {
             </div>
 
             <ConnectedNumberedSteps
-              solidBlackSteps
-              solidBlackLine
+              allBlack={true}
               steps={[
                 {
                   number: 1,

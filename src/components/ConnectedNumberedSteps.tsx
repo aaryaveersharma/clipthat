@@ -17,8 +17,8 @@ interface ConnectedNumberedStepsProps {
   animateLinesOnScroll?: boolean;
   /** Progressively turn step badges black (keeping completed steps black) as user scrolls down. */
   animateStepsOnScroll?: boolean;
-  solidBlackSteps?: boolean;
-  solidBlackLine?: boolean;
+  /** Keep all step numbers and connecting lines solid black statically. */
+  allBlack?: boolean;
 }
 
 export function ConnectedNumberedSteps({
@@ -26,15 +26,14 @@ export function ConnectedNumberedSteps({
   className = '',
   animateLinesOnScroll = false,
   animateStepsOnScroll = false,
-  solidBlackSteps = false,
-  solidBlackLine = false,
+  allBlack = false,
 }: ConnectedNumberedStepsProps) {
   const listRef = useRef<HTMLOListElement | null>(null);
   const itemRefs = useRef<Array<HTMLLIElement | null>>([]);
   const lineFillRefs = useRef<Array<HTMLDivElement | null>>([]);
   const [scrollLitIndex, setScrollLitIndex] = useState(0);
 
-  const shouldTrackScroll = animateLinesOnScroll || animateStepsOnScroll;
+  const shouldTrackScroll = !allBlack && (animateLinesOnScroll || animateStepsOnScroll);
 
   useEffect(() => {
     if (!shouldTrackScroll) return;
@@ -47,7 +46,7 @@ export function ConnectedNumberedSteps({
       if (items.length === 0) return;
 
       const vh = window.innerHeight || 800;
-      const readingY = vh * 0.62;
+      const readingY = vh * 0.65;
       const nearPageBottom =
         window.scrollY + vh >= document.documentElement.scrollHeight - 24;
 
@@ -78,7 +77,7 @@ export function ConnectedNumberedSteps({
         } else {
           items.forEach((li, idx) => {
             if (!li) return;
-            if (idx === 0 || li.getBoundingClientRect().top <= readingY + 6) {
+            if (idx === 0 || li.getBoundingClientRect().top <= readingY + 12) {
               highest = idx;
             }
           });
@@ -107,9 +106,11 @@ export function ConnectedNumberedSteps({
     <ol ref={listRef} className={`relative ${className}`}>
       {steps.map((step, index) => {
         const isLast = index === steps.length - 1;
-        const isStepActive = animateStepsOnScroll
-          ? index <= scrollLitIndex || Boolean(step.active)
-          : Boolean(step.active);
+        const isStepActive = allBlack
+          ? true
+          : animateStepsOnScroll
+            ? index <= scrollLitIndex || Boolean(step.active)
+            : Boolean(step.active);
 
         return (
           <li
@@ -122,9 +123,9 @@ export function ConnectedNumberedSteps({
             {!isLast && (
               <div
                 aria-hidden="true"
-                className={`absolute left-[15px] top-9 bottom-0 w-[1.5px] ${
-                  solidBlackLine ? 'bg-[#141A12]' : 'bg-[#141A12]/14'
-                } overflow-hidden`}
+                className={`absolute left-[15px] top-9 bottom-0 w-[1.5px] overflow-hidden ${
+                  allBlack ? 'bg-[#141A12]' : 'bg-[#141A12]/14'
+                }`}
               >
                 {shouldTrackScroll && (
                   <div
@@ -140,7 +141,7 @@ export function ConnectedNumberedSteps({
 
             <div
               className={`relative z-10 h-8 w-8 rounded-full flex items-center justify-center shrink-0 font-mono text-xs font-semibold tabular-nums border transition-colors duration-200 ${
-                isStepActive || solidBlackSteps
+                isStepActive
                   ? 'bg-[#141A12] border-[#141A12] text-white shadow-sm'
                   : 'bg-white border-[#141A12]/22 text-[#141A12]'
               }`}

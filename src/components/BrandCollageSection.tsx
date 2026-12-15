@@ -2,7 +2,6 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Play } from 'lucide-react';
-import { BrandLogo } from '@/src/components/BrandLogo';
 
 interface StoryPoint {
   title: string;
@@ -185,10 +184,10 @@ export function BrandCollageSection() {
               <p className="mt-0.5 font-display text-2xl font-medium tabular-nums">5× clips</p>
             </div>
             <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/50 px-3.5 py-2 text-xs font-medium text-white whitespace-nowrap">
-              <BrandLogo
-                placement="showcase_badge"
+              <img
                 src="/assets/clipthat-icon.png"
                 alt=""
+                aria-hidden="true"
                 className="h-4 w-4 object-contain"
               />
               <span>Auto-framed 9:16</span>
@@ -199,10 +198,11 @@ export function BrandCollageSection() {
         {/* Top Center Split Column: White Logo Card + Gradient Artwork Panel */}
         <div className="col-span-4 flex flex-col gap-4">
           <div className="rounded-[24px] bg-white border border-black/[0.07] px-8 py-10 flex items-center justify-center min-h-[158px] shadow-[0_12px_34px_rgba(18,26,18,0.08)]">
-            <BrandLogo
-              placement="showcase_logo"
+            <img
               src="/assets/clipthat-logo.png"
               alt="ClipThat brand wordmark"
+              width={2172}
+              height={724}
               loading="lazy"
               decoding="async"
               className="h-11 w-auto object-contain"
@@ -247,10 +247,10 @@ export function BrandCollageSection() {
           />
           <div className="absolute left-[40%] right-[40.5%] top-[16%] bottom-[32%] flex flex-col justify-between p-3 pointer-events-none">
             <div className="flex items-center justify-between">
-              <BrandLogo
-                placement="showcase_billboard"
+              <img
                 src="/assets/clipthat-icon.png"
                 alt=""
+                aria-hidden="true"
                 className="h-4 w-4 object-contain drop-shadow"
               />
             </div>
@@ -309,8 +309,7 @@ export function BrandCollageSection() {
             className="h-full w-full object-cover"
           />
           <div className="pointer-events-none absolute left-[43.8%] top-[49.5%] -translate-x-1/2 -translate-y-1/2 w-[17%] aspect-square flex items-center justify-center">
-            <BrandLogo
-              placement="showcase_hand"
+            <img
               src="/assets/clipthat-icon.png"
               alt="ClipThat standalone icon"
               loading="lazy"
@@ -342,8 +341,7 @@ export function BrandCollageSection() {
                   'linear-gradient(135deg, #FAF6EB 0%, #E7EBF8 52%, #DCE8D8 100%)',
               }}
             >
-              <BrandLogo
-                placement="showcase_app_icon"
+              <img
                 src="/assets/clipthat-icon.png"
                 alt="ClipThat app icon"
                 loading="lazy"
