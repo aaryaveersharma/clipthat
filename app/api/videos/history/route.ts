@@ -4,21 +4,29 @@ import { getSupabaseAdminClient } from '@/src/lib/supabase/admin';
 import {
   buildGenerationBlobPath,
   generateAzureBlobSasUrl,
+  isAzureStorageConfigured,
+  listGenerationBlobPaths,
 } from '@/src/lib/azure-storage';
 import { liveJobs } from '@/src/lib/clipforge-aws';
-import { buildUniqueShortFilename, buildUniqueZipFilename } from '@/src/shared/clipthat-config';
+import {
+  buildUniqueShortFilename,
+  buildUniqueZipFilename,
+  extractClipIndex,
+} from '@/src/shared/clipthat-config';
 
 export const dynamic = 'force-dynamic';
 
 export interface GenerationFileItem {
   id: string;
   generationId: string;
+  clipIndex: number;
   fileName: string;
   blobPath: string;
   duration?: number;
   downloadUrl: string;
   proxyDownloadUrl?: string;
   previewUrl: string;
+  previewProxyUrl?: string;
 }
 
 export interface UserGenerationItem {
@@ -58,11 +66,15 @@ export async function GET() {
     }
 
     const admin = getSupabaseAdminClient();
-    const requestUniqueTag = Date.now().toString(36).slice(-4);
+    const azureEnabled = isAzureStorageConfigured();
+    const existingBlobs = azureEnabled
+      ? await listGenerationBlobPaths(`users/${user.id}/generations/`)
+      : null;
+
     const results: UserGenerationItem[] = [];
     const seenIds = new Set<string>();
 
-    // 1. Active in-progress background jobs from liveJobs (immediate visibility even before DB lags)
+    // 1. Active in-progress background jobs from liveJobs
     for (const [jobId, session] of liveJobs.entries()) {
       if (session.userId !== user.id) continue;
       if (session.azureIngested || session.stage === 'cancelled') continue;
@@ -75,7 +87,7 @@ export async function GET() {
         sourceTitle: session.uploadFilename
           ? session.uploadFilename.replace(/\.[^/.]+$/, '')
           : session.youtubeUrl
-            ? `YouTube Video`
+            ? 'YouTube Video'
             : 'Processing Video',
         sourceReference: session.youtubeUrl || session.uploadFilename || '',
         status: isFailed ? 'failed' : 'processing',
@@ -112,7 +124,8 @@ export async function GET() {
             blob_path,
             file_name,
             file_type,
-            duration
+            duration,
+            created_at
           )
         `)
         .eq('user_id', user.id)
@@ -121,7 +134,6 @@ export async function GET() {
       if (!genErr && dbGenerations) {
         for (const gen of dbGenerations) {
           if (seenIds.has(gen.id)) {
-            // Completed record overrides live processing preview
             const idx = results.findIndex((r) => r.id === gen.id);
             if (idx !== -1) results.splice(idx, 1);
           }
@@ -129,57 +141,52 @@ export async function GET() {
 
           const sourceTitle = gen.source_title || 'Untitled Video';
           const rawFiles = Array.isArray(gen.generation_files) ? gen.generation_files : [];
-          const files: GenerationFileItem[] = rawFiles.map(
-            (
-              f: {
+
+          const sortedRawFiles = [...rawFiles]
+            .map((f, idx) => ({
+              row: f as {
                 id: string;
                 generation_id: string;
                 file_name: string;
                 blob_path: string;
                 duration?: number;
               },
-              idx: number
-            ) => {
-              const uniqueDownloadName = buildUniqueShortFilename({
-                generationId: gen.id,
-                clipIndex: idx + 1,
-                originalFileName: f.file_name,
-                sourceTitle,
-                uniqueTag: requestUniqueTag,
-              });
-              const sasPreview = generateAzureBlobSasUrl(f.blob_path, 86400) || '';
-              const sasDownload =
-                generateAzureBlobSasUrl(f.blob_path, 86400, {
-                  contentDisposition: `attachment; filename="${uniqueDownloadName}"`,
-                  contentType: 'video/mp4',
-                }) || '';
-              const proxyDownload = `/api/videos/${gen.id}/download?file=${encodeURIComponent(f.file_name)}`;
-              return {
-                id: f.id,
-                generationId: gen.id,
-                fileName: uniqueDownloadName,
-                blobPath: f.blob_path,
-                duration: f.duration,
-                previewUrl: sasPreview || `${proxyDownload}&preview=1`,
-                downloadUrl: sasDownload || proxyDownload,
-                proxyDownloadUrl: proxyDownload,
-              };
-            }
-          );
+              clipIndex: extractClipIndex((f as { file_name?: string }).file_name, idx + 1),
+            }))
+            .filter(({ row }) => !existingBlobs || existingBlobs.has(row.blob_path))
+            .sort((a, b) => a.clipIndex - b.clipIndex);
 
-          const uniqueZipName = buildUniqueZipFilename({
-            generationId: gen.id,
-            sourceTitle,
-            uniqueTag: requestUniqueTag,
+          const files: GenerationFileItem[] = sortedRawFiles.map(({ row: f, clipIndex }) => {
+            const uniqueDownloadName = buildUniqueShortFilename({
+              generationId: gen.id,
+              clipIndex,
+              originalFileName: f.file_name,
+            });
+            const sameOriginDownload = `/api/videos/${encodeURIComponent(gen.id)}/download?fileId=${encodeURIComponent(f.id)}&file=${encodeURIComponent(f.file_name)}`;
+            const previewProxyUrl = `${sameOriginDownload}&preview=1`;
+            const sasPreview = generateAzureBlobSasUrl(f.blob_path, 86400) || '';
+            return {
+              id: f.id,
+              generationId: gen.id,
+              clipIndex,
+              fileName: uniqueDownloadName,
+              blobPath: f.blob_path,
+              duration: f.duration,
+              previewUrl: sasPreview || previewProxyUrl,
+              previewProxyUrl,
+              downloadUrl: sameOriginDownload,
+              proxyDownloadUrl: sameOriginDownload,
+            };
           });
+
+          const uniqueZipName = buildUniqueZipFilename({ generationId: gen.id });
           const zipBlobPath =
             gen.zip_blob_path || buildGenerationBlobPath(gen.user_id, gen.id, 'shorts.zip');
-          const sasZipDownload =
-            generateAzureBlobSasUrl(zipBlobPath, 86400, {
-              contentDisposition: `attachment; filename="${uniqueZipName}"`,
-              contentType: 'application/zip',
-            }) || '';
-          const zipProxyUrl = `/api/videos/${gen.id}/download?type=zip`;
+          const hasStoredZip = !existingBlobs || existingBlobs.has(zipBlobPath);
+          const zipAvailable = hasStoredZip || files.length > 0;
+          const sameOriginZipUrl = zipAvailable
+            ? `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`
+            : undefined;
 
           results.push({
             id: gen.id,
@@ -188,11 +195,11 @@ export async function GET() {
             sourceReference: gen.source_reference || '',
             status: gen.status || 'completed',
             stage: 'ready',
-            shortsCount: gen.shorts_count || files.length,
-            zipBlobPath: gen.zip_blob_path || undefined,
+            shortsCount: files.length || gen.shorts_count || 0,
+            zipBlobPath: hasStoredZip ? zipBlobPath : undefined,
             zipFileName: uniqueZipName,
-            zipDownloadUrl: sasZipDownload || zipProxyUrl,
-            zipProxyUrl,
+            zipDownloadUrl: sameOriginZipUrl,
+            zipProxyUrl: sameOriginZipUrl,
             tokensUsed: gen.tokens_used,
             createdAt: gen.created_at,
             completedAt: gen.completed_at,
@@ -222,7 +229,6 @@ export async function GET() {
           const isCompleted = job.status === 'completed' || job.stage === 'ready' || clips.length > 0;
           const isFailed = job.status === 'failed';
 
-          // Only show failed jobs from last 24h so failed history doesn't clutter permanently
           if (isFailed) {
             const ageMs = Date.now() - Date.parse(job.updated_at || job.created_at || '');
             if (!Number.isFinite(ageMs) || ageMs > 24 * 60 * 60 * 1000) continue;
@@ -230,56 +236,59 @@ export async function GET() {
 
           if (!isProcessing && !isCompleted && !isFailed) continue;
 
-          seenIds.add(job.job_id);
           const legacyTitle = job.youtube_url
             ? String(job.youtube_url).replace(/^Upload:\s*/i, '').replace(/\.[^/.]+$/, '')
             : 'Imported Video';
-          const files: GenerationFileItem[] = clips.map(
-            (c: { index: number; duration?: number }, i: number) => {
-              const clipIdx = c.index || i + 1;
-              const blobFileName = `short_${clipIdx}.mp4`;
-              const uniqueDownloadName = buildUniqueShortFilename({
-                generationId: job.job_id,
-                clipIndex: clipIdx,
-                originalFileName: blobFileName,
-                sourceTitle: legacyTitle,
-                uniqueTag: requestUniqueTag,
-              });
-              const blobPath = `users/${user.id}/generations/${job.job_id}/${blobFileName}`;
-              const sasPreview = generateAzureBlobSasUrl(blobPath, 86400) || '';
-              const sasDownload =
-                generateAzureBlobSasUrl(blobPath, 86400, {
-                  contentDisposition: `attachment; filename="${uniqueDownloadName}"`,
-                  contentType: 'video/mp4',
-                }) || '';
-              const proxyUrl = `/api/jobs/${job.job_id}/download/clip/${clipIdx}`;
-              return {
-                id: `${job.job_id}_clip_${i + 1}`,
-                generationId: job.job_id,
-                fileName: uniqueDownloadName,
-                blobPath,
-                duration: c.duration,
-                previewUrl: sasPreview || `${proxyUrl}?preview=1`,
-                downloadUrl: sasDownload || proxyUrl,
-                proxyDownloadUrl: proxyUrl,
-              };
-            }
-          );
 
-          const uniqueZipName = buildUniqueZipFilename({
-            generationId: job.job_id,
-            sourceTitle: legacyTitle,
-            uniqueTag: requestUniqueTag,
+          const sortedClips = [...clips]
+            .map((c: { index?: number; duration?: number; duration_sec?: number }, i: number) => ({
+              clip: c,
+              clipIdx: c.index || i + 1,
+            }))
+            .filter(({ clipIdx }) => {
+              if (!isCompleted || !existingBlobs) return true;
+              const bp = buildGenerationBlobPath(user.id, job.job_id, `short_${clipIdx}.mp4`);
+              return existingBlobs.has(bp);
+            })
+            .sort((a, b) => a.clipIdx - b.clipIdx);
+
+          // Skip legacy completed records whose files no longer exist in storage
+          if (isCompleted && !isProcessing && existingBlobs && sortedClips.length === 0) {
+            continue;
+          }
+
+          seenIds.add(job.job_id);
+
+          const files: GenerationFileItem[] = sortedClips.map(({ clip: c, clipIdx }) => {
+            const blobFileName = `short_${clipIdx}.mp4`;
+            const uniqueDownloadName = buildUniqueShortFilename({
+              generationId: job.job_id,
+              clipIndex: clipIdx,
+              originalFileName: blobFileName,
+            });
+            const blobPath = buildGenerationBlobPath(user.id, job.job_id, blobFileName);
+            const sameOriginDownload = `/api/jobs/${encodeURIComponent(job.job_id)}/download/clip/${clipIdx}`;
+            const previewProxyUrl = `${sameOriginDownload}?preview=1`;
+            const sasPreview = generateAzureBlobSasUrl(blobPath, 86400) || '';
+            return {
+              id: `${job.job_id}_clip_${clipIdx}`,
+              generationId: job.job_id,
+              clipIndex: clipIdx,
+              fileName: uniqueDownloadName,
+              blobPath,
+              duration: c.duration ?? c.duration_sec,
+              previewUrl: sasPreview || previewProxyUrl,
+              previewProxyUrl,
+              downloadUrl: sameOriginDownload,
+              proxyDownloadUrl: sameOriginDownload,
+            };
           });
-          const zipBlobPath = buildGenerationBlobPath(user.id, job.job_id, 'shorts.zip');
-          const sasZipDownload =
-            isCompleted
-              ? generateAzureBlobSasUrl(zipBlobPath, 86400, {
-                  contentDisposition: `attachment; filename="${uniqueZipName}"`,
-                  contentType: 'application/zip',
-                }) || ''
-              : '';
-          const zipProxyUrl = isCompleted ? `/api/jobs/${job.job_id}/download/zip` : undefined;
+
+          const uniqueZipName = buildUniqueZipFilename({ generationId: job.job_id });
+          const zipAvailable = isCompleted && files.length > 0;
+          const sameOriginZipUrl = zipAvailable
+            ? `/api/jobs/${encodeURIComponent(job.job_id)}/download/zip`
+            : undefined;
 
           results.push({
             id: job.job_id,
@@ -292,10 +301,10 @@ export async function GET() {
             requestedShorts: job.requested_shorts || 5,
             shortsCount: isProcessing
               ? job.requested_shorts || 5
-              : job.generated_shorts || files.length,
+              : files.length || job.generated_shorts || 0,
             zipFileName: uniqueZipName,
-            zipDownloadUrl: isCompleted ? sasZipDownload || zipProxyUrl : undefined,
-            zipProxyUrl,
+            zipDownloadUrl: sameOriginZipUrl,
+            zipProxyUrl: sameOriginZipUrl,
             tokensUsed: job.tokens_charged_millitokens ? job.tokens_charged_millitokens / 1000 : 0,
             createdAt: job.created_at,
             completedAt: job.ready_at || job.updated_at,
@@ -317,3 +326,4 @@ export async function GET() {
     return NextResponse.json({ error: msg || 'Failed to retrieve video history.' }, { status: 500 });
   }
 }
+

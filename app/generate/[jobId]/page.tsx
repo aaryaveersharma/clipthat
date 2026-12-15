@@ -231,65 +231,71 @@ export default function GenerateJobPage() {
 
               {/* Individual 9:16 video previews & MP4 downloads */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                {(job.clips || []).map((clip) => (
-                  <div
-                    key={clip.index}
-                    className="rounded-[22px] border border-black/[0.08] bg-white overflow-hidden flex flex-col shadow-[0_12px_34px_rgba(16,32,68,0.08)]"
-                  >
-                    <div className="aspect-[9/16] bg-black relative">
-                      <video
-                        controls
-                        playsInline
-                        preload="metadata"
-                        className="w-full h-full object-cover"
-                        src={
-                          clip.preview_url ||
-                          `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}?preview=1`
-                        }
-                      />
-                    </div>
-
-                    <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between text-xs text-[#141A12]/60">
-                          <span className="font-mono tabular-nums font-medium text-[#141A12]">
-                            Short #{clip.index}
-                          </span>
-                          <span className="tabular-nums">{clip.duration_sec}s</span>
+                {[...(job.clips || [])]
+                  .sort((a, b) => (a.index || 0) - (b.index || 0))
+                  .map((clip) => {
+                    const proxyPreview =
+                      clip.preview_proxy_url ||
+                      `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}?preview=1`;
+                    const proxyDownload =
+                      clip.proxy_download_url ||
+                      `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`;
+                    return (
+                      <div
+                        key={`${jobId}_clip_${clip.index}`}
+                        className="rounded-[22px] border border-black/[0.08] bg-white overflow-hidden flex flex-col shadow-[0_12px_34px_rgba(16,32,68,0.08)]"
+                      >
+                        <div className="aspect-[9/16] bg-black relative">
+                          <video
+                            controls
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-cover"
+                            src={clip.preview_url || proxyPreview}
+                            onError={(e) => {
+                              if (e.currentTarget.dataset.fallbackApplied !== '1') {
+                                e.currentTarget.dataset.fallbackApplied = '1';
+                                e.currentTarget.src = proxyPreview;
+                              }
+                            }}
+                          />
                         </div>
-                        <h3 className="text-sm font-semibold text-[#141A12] line-clamp-2">
-                          {clip.title}
-                        </h3>
-                        {clip.hook && (
-                          <p className="text-xs text-[#141A12]/68 line-clamp-2">{clip.hook}</p>
-                        )}
-                      </div>
 
-                      <AnimatedDownloadButton
-                        url={
-                          clip.download_url ||
-                          `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`
-                        }
-                        fallbackProxyUrl={
-                          clip.proxy_download_url ||
-                          `/api/jobs/${encodeURIComponent(jobId)}/download/clip/${clip.index}`
-                        }
-                        filename={
-                          clip.filename ||
-                          buildUniqueShortFilename({
-                            generationId: jobId,
-                            clipIndex: clip.index,
-                            sourceTitle: job.source_title,
-                          })
-                        }
-                        label="Download MP4"
-                        confirmedLabel="Downloading"
-                        icon={<Download className="w-3.5 h-3.5" />}
-                        className="btn-clipthat-black w-full text-xs"
-                      />
-                    </div>
-                  </div>
-                ))}
+                        <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-xs text-[#141A12]/60">
+                              <span className="font-mono tabular-nums font-medium text-[#141A12]">
+                                Short #{clip.index}
+                              </span>
+                              <span className="tabular-nums">{clip.duration_sec}s</span>
+                            </div>
+                            <h3 className="text-sm font-semibold text-[#141A12] line-clamp-2">
+                              {clip.title}
+                            </h3>
+                            {clip.hook && (
+                              <p className="text-xs text-[#141A12]/68 line-clamp-2">{clip.hook}</p>
+                            )}
+                          </div>
+
+                          <AnimatedDownloadButton
+                            url={clip.download_url || proxyDownload}
+                            fallbackProxyUrl={proxyDownload}
+                            filename={
+                              clip.filename ||
+                              buildUniqueShortFilename({
+                                generationId: jobId,
+                                clipIndex: clip.index,
+                              })
+                            }
+                            label="Download MP4"
+                            confirmedLabel="Downloading"
+                            icon={<Download className="w-3.5 h-3.5" />}
+                            className="btn-clipthat-black w-full text-xs"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
               </div>
 
               {/* Generation Summary */}

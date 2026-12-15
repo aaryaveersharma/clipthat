@@ -140,8 +140,10 @@ export async function transferOutputsToAzureAndShutdown(
     duration: number;
   }[] = [];
 
-  // 1. Download each clip from Fargate and upload to Azure Blob Storage (with retry)
-  for (const clip of data.clips) {
+  // 1. Sort clips ascending by index and upload each clip from Fargate to Azure Blob Storage
+  const sortedClips = [...data.clips].sort((a, b) => (a.index || 0) - (b.index || 0));
+
+  for (const clip of sortedClips) {
     try {
       const clipIndex = clip.index;
       const workerUrl = `http://${session.publicIp}:8080/internal/download/clip/${clipIndex}`;
@@ -232,13 +234,24 @@ export async function transferOutputsToAzureAndShutdown(
     console.error('[AzureIngestion] Supabase metadata save error:', dbErr);
   }
 
-  // 4. Update generation_jobs record cleanly to completed/ready
+  // 4. Update generation_jobs record cleanly to completed/ready without transient SAS URLs
+  const sanitizedClips = sortedClips.map((c) => ({
+    index: c.index,
+    filename: `short_${c.index}.mp4`,
+    title: c.title,
+    hook: c.hook,
+    start_sec: c.start_sec,
+    end_sec: c.end_sec,
+    duration_sec: c.duration_sec,
+    size_bytes: c.size_bytes,
+  }));
+
   await updateGenerationRecord(jobId, {
     status: 'completed',
     stage: 'ready',
     message: 'Generation complete and saved permanently to Your Videos.',
     generatedShorts: uploadedClipsCount,
-    clips: data.clips,
+    clips: sanitizedClips,
     zipReady: zipUploaded,
     readyAt: new Date().toISOString(),
   });

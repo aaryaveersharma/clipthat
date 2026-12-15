@@ -8,6 +8,7 @@ export interface ShortClipInfo {
   duration_sec: number;
   size_bytes?: number;
   preview_url?: string;
+  preview_proxy_url?: string;
   download_url?: string;
   proxy_download_url?: string;
 }

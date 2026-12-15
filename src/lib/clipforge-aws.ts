@@ -586,13 +586,15 @@ export async function triggerFargateWipe(jobId: string, reason = 'Retention wind
     // Ignore stop errors if task already exited cleanly
   }
 
-  await updateGenerationRecord(jobId, {
-    status: 'expired',
-    stage: 'wiped',
-    zipReady: false,
-    expiredAt: new Date().toISOString(),
-    message: '5-minute temporary download window expired. Video files have been removed.',
-  });
+  if (!job.azureIngested && job.stage !== 'ready') {
+    await updateGenerationRecord(jobId, {
+      status: 'expired',
+      stage: 'wiped',
+      zipReady: false,
+      expiredAt: new Date().toISOString(),
+      message: '5-minute temporary download window expired. Video files have been removed.',
+    });
+  }
 
   liveJobs.delete(jobId);
 }

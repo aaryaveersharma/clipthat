@@ -384,27 +384,25 @@ export default function YourVideosPage() {
                         <span>View Shorts</span>
                       </button>
 
-                      <AnimatedDownloadButton
-                        url={
-                          gen.zipDownloadUrl ||
-                          `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`
-                        }
-                        fallbackProxyUrl={
-                          gen.zipProxyUrl ||
-                          `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`
-                        }
-                        filename={
-                          gen.zipFileName ||
-                          buildUniqueZipFilename({
-                            generationId: gen.id,
-                            sourceTitle: gen.sourceTitle,
-                          })
-                        }
-                        label="Download ZIP"
-                        confirmedLabel="Downloading"
-                        icon={<FolderArchive className="w-3.5 h-3.5" />}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/[0.06] hover:bg-black/[0.1] text-[#141A12] text-xs font-medium"
-                      />
+                      {gen.zipDownloadUrl && gen.files.length > 0 && (
+                        <AnimatedDownloadButton
+                          url={gen.zipDownloadUrl}
+                          fallbackProxyUrl={
+                            gen.zipProxyUrl ||
+                            `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`
+                          }
+                          filename={
+                            gen.zipFileName ||
+                            buildUniqueZipFilename({
+                              generationId: gen.id,
+                            })
+                          }
+                          label="Download ZIP"
+                          confirmedLabel="Downloading"
+                          icon={<FolderArchive className="w-3.5 h-3.5" />}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/[0.06] hover:bg-black/[0.1] text-[#141A12] text-xs font-medium"
+                        />
+                      )}
                     </div>
                   )}
                 </div>
@@ -448,11 +446,18 @@ export default function YourVideosPage() {
                   <div className="relative aspect-[9/16] h-[235px] sm:h-[295px] rounded-2xl overflow-hidden bg-black border border-white/15 flex items-center justify-center shadow-lg">
                     {activePreviewFile ? (
                       <video
-                        key={activePreviewFile.blobPath || activePreviewFile.previewUrl}
+                        key={`${activePreviewFile.id}_${activePreviewFile.blobPath}`}
                         src={activePreviewFile.previewUrl}
                         controls
                         autoPlay
                         playsInline
+                        onError={(e) => {
+                          const proxy = activePreviewFile.previewProxyUrl;
+                          if (proxy && e.currentTarget.dataset.fallbackApplied !== '1') {
+                            e.currentTarget.dataset.fallbackApplied = '1';
+                            e.currentTarget.src = proxy;
+                          }
+                        }}
                         className="w-full h-full object-contain"
                       />
                     ) : (
@@ -471,9 +476,10 @@ export default function YourVideosPage() {
                   <div className="space-y-2 max-h-[210px] overflow-y-auto pr-1">
                     {activeModalGen.files.map((file, idx) => {
                       const isSelected = activePreviewFile?.id === file.id;
+                      const displayIndex = file.clipIndex || idx + 1;
                       return (
                         <div
-                          key={file.id}
+                          key={`${activeModalGen.id}_${file.id}`}
                           className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-3 ${
                             isSelected
                               ? 'bg-white/15 border-[#0D62EB]'
@@ -493,7 +499,7 @@ export default function YourVideosPage() {
                               <Play className="w-3.5 h-3.5 fill-current" />
                             </div>
                             <span className="text-sm font-medium truncate text-white">
-                              Short #{idx + 1}
+                              Short #{displayIndex}
                             </span>
                           </button>
 
@@ -504,15 +510,14 @@ export default function YourVideosPage() {
                               file.fileName ||
                               buildUniqueShortFilename({
                                 generationId: activeModalGen.id,
-                                clipIndex: idx + 1,
-                                sourceTitle: activeModalGen.sourceTitle,
+                                clipIndex: displayIndex,
                               })
                             }
                             iconOnly={true}
                             icon={<Download className="w-3.5 h-3.5" />}
                             className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0"
                             title="Download MP4"
-                            ariaLabel={`Download Short #${idx + 1}`}
+                            ariaLabel={`Download Short #${displayIndex}`}
                           />
                         </div>
                       );
@@ -522,29 +527,27 @@ export default function YourVideosPage() {
               </div>
 
               {/* 3. Sticky Footer ZIP Action */}
-              <div className="pt-4 mt-2 border-t border-white/10 shrink-0">
-                <AnimatedDownloadButton
-                  url={
-                    activeModalGen.zipDownloadUrl ||
-                    `/api/videos/${encodeURIComponent(activeModalGen.id)}/download?type=zip`
-                  }
-                  fallbackProxyUrl={
-                    activeModalGen.zipProxyUrl ||
-                    `/api/videos/${encodeURIComponent(activeModalGen.id)}/download?type=zip`
-                  }
-                  filename={
-                    activeModalGen.zipFileName ||
-                    buildUniqueZipFilename({
-                      generationId: activeModalGen.id,
-                      sourceTitle: activeModalGen.sourceTitle,
-                    })
-                  }
-                  label="Download All Shorts (ZIP)"
-                  confirmedLabel="Downloading ZIP"
-                  icon={<FolderArchive className="w-4 h-4" />}
-                  className="btn-clipthat-blue w-full inline-flex items-center justify-center gap-2 text-sm py-2.5"
-                />
-              </div>
+              {activeModalGen.zipDownloadUrl && activeModalGen.files.length > 0 && (
+                <div className="pt-4 mt-2 border-t border-white/10 shrink-0">
+                  <AnimatedDownloadButton
+                    url={activeModalGen.zipDownloadUrl}
+                    fallbackProxyUrl={
+                      activeModalGen.zipProxyUrl ||
+                      `/api/videos/${encodeURIComponent(activeModalGen.id)}/download?type=zip`
+                    }
+                    filename={
+                      activeModalGen.zipFileName ||
+                      buildUniqueZipFilename({
+                        generationId: activeModalGen.id,
+                      })
+                    }
+                    label="Download All Shorts (ZIP)"
+                    confirmedLabel="Downloading ZIP"
+                    icon={<FolderArchive className="w-4 h-4" />}
+                    className="btn-clipthat-blue w-full inline-flex items-center justify-center gap-2 text-sm py-2.5"
+                  />
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -4,25 +4,45 @@ import { getSupabaseAdminClient } from '@/src/lib/supabase/admin';
 import {
   AZURE_VIDEOS_CONTAINER,
   buildGenerationBlobPath,
+  createStreamingZipFromAzureBlobs,
   downloadBlobStream,
-  generateAzureBlobSasUrl,
   getAzureBlobServiceClient,
+  listGenerationBlobPaths,
+  nodeStreamToWebReadable,
 } from '@/src/lib/azure-storage';
-
-import { buildUniqueShortFilename, buildUniqueZipFilename } from '@/src/shared/clipthat-config';
+import {
+  buildUniqueShortFilename,
+  buildUniqueZipFilename,
+  extractClipIndex,
+} from '@/src/shared/clipthat-config';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-async function resolveAuthorizedBlob(request: Request, generationId: string) {
+interface ResolvedBlobTarget {
+  userId: string;
+  isZip: boolean;
+  isPreview: boolean;
+  safeName: string;
+  blobPath: string;
+  generationId: string;
+}
+
+async function resolveAuthorizedBlob(
+  request: Request,
+  generationId: string
+): Promise<{ errorResponse: Response } | ResolvedBlobTarget> {
   const url = new URL(request.url);
-  const fileParam = url.searchParams.get('file');
+  const fileIdParam = url.searchParams.get('fileId')?.trim() || '';
+  const fileParam = url.searchParams.get('file')?.trim() || '';
   const isZip = url.searchParams.get('type') === 'zip';
   const isPreview = url.searchParams.get('preview') === '1';
 
   const supabase = await createSupabaseServerClient();
   if (!supabase) {
-    return { errorResponse: NextResponse.json({ error: 'Supabase server not configured.' }, { status: 503 }) };
+    return {
+      errorResponse: NextResponse.json({ error: 'Supabase server not configured.' }, { status: 503 }),
+    };
   }
 
   const {
@@ -31,7 +51,9 @@ async function resolveAuthorizedBlob(request: Request, generationId: string) {
   } = await supabase.auth.getUser();
 
   if (userErr || !user) {
-    return { errorResponse: NextResponse.json({ error: 'Authentication required.' }, { status: 401 }) };
+    return {
+      errorResponse: NextResponse.json({ error: 'Authentication required.' }, { status: 401 }),
+    };
   }
 
   const admin = getSupabaseAdminClient();
@@ -41,11 +63,7 @@ async function resolveAuthorizedBlob(request: Request, generationId: string) {
     .eq('id', generationId)
     .maybeSingle();
 
-  if (gen && gen.user_id !== user.id) {
-    return { errorResponse: NextResponse.json({ error: 'Access denied.' }, { status: 403 }) };
-  }
-
-  let sourceTitle: string | null = gen?.source_title || null;
+  let ownerId: string | null = gen?.user_id || null;
 
   if (!gen) {
     const { data: job } = await admin
@@ -54,42 +72,112 @@ async function resolveAuthorizedBlob(request: Request, generationId: string) {
       .eq('job_id', generationId)
       .maybeSingle();
 
-    if (job && job.user_id !== user.id) {
-      return { errorResponse: NextResponse.json({ error: 'Access denied.' }, { status: 403 }) };
-    }
-    if (!sourceTitle && job?.youtube_url) {
-      sourceTitle = String(job.youtube_url);
-    }
+    ownerId = job?.user_id || null;
   }
 
-  const rawFileName = (fileParam || 'short_1.mp4').replace(/[^a-zA-Z0-9._-]/g, '');
-  const blobFileName = isZip ? 'shorts.zip' : rawFileName;
-  const dlParam = url.searchParams.get('dl');
-  const uniqueTag = (dlParam || Date.now().toString(36).slice(-4))
-    .replace(/[^a-zA-Z0-9]/g, '')
-    .slice(0, 8);
+  if (!ownerId) {
+    return {
+      errorResponse: NextResponse.json({ error: 'Generation not found.' }, { status: 404 }),
+    };
+  }
 
-  const safeName = isZip
-    ? buildUniqueZipFilename({ generationId, sourceTitle, uniqueTag })
-    : buildUniqueShortFilename({
-        generationId,
-        originalFileName: rawFileName,
-        sourceTitle,
-        uniqueTag,
-      });
+  if (ownerId !== user.id) {
+    return {
+      errorResponse: NextResponse.json({ error: 'Access denied.' }, { status: 403 }),
+    };
+  }
 
-  const blobPath =
-    isZip && gen?.zip_blob_path
-      ? gen.zip_blob_path
-      : buildGenerationBlobPath(user.id, generationId, blobFileName);
+  if (isZip) {
+    const safeName = buildUniqueZipFilename({ generationId });
+    const blobPath =
+      gen?.zip_blob_path || buildGenerationBlobPath(ownerId, generationId, 'shorts.zip');
+    return {
+      userId: ownerId,
+      isZip: true,
+      isPreview: false,
+      safeName,
+      blobPath,
+      generationId,
+    };
+  }
+
+  // Exact Short resolution: prefer explicit fileId from `generation_files`
+  let resolvedFileName = '';
+  let resolvedBlobPath = '';
+
+  if (fileIdParam) {
+    const { data: fileRow } = await admin
+      .from('generation_files')
+      .select('id, file_name, blob_path')
+      .eq('id', fileIdParam)
+      .eq('generation_id', generationId)
+      .eq('user_id', ownerId)
+      .maybeSingle();
+
+    if (!fileRow) {
+      return {
+        errorResponse: NextResponse.json({ error: 'Short file not found.' }, { status: 404 }),
+      };
+    }
+    resolvedFileName = fileRow.file_name;
+    resolvedBlobPath = fileRow.blob_path;
+  } else {
+    const sanitizedName = (fileParam || 'short_1.mp4').replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!/^short_([1-9]\d?)\.mp4$/i.test(sanitizedName)) {
+      return {
+        errorResponse: NextResponse.json({ error: 'Invalid Short filename.' }, { status: 400 }),
+      };
+    }
+
+    const { data: matchedRow } = await admin
+      .from('generation_files')
+      .select('file_name, blob_path')
+      .eq('generation_id', generationId)
+      .eq('user_id', ownerId)
+      .eq('file_name', sanitizedName)
+      .maybeSingle();
+
+    resolvedFileName = matchedRow?.file_name || sanitizedName;
+    resolvedBlobPath =
+      matchedRow?.blob_path || buildGenerationBlobPath(ownerId, generationId, resolvedFileName);
+  }
+
+  const clipIndex = extractClipIndex(resolvedFileName, 1);
+  const safeName = buildUniqueShortFilename({
+    generationId,
+    clipIndex,
+    originalFileName: resolvedFileName,
+  });
 
   return {
-    user,
-    isZip,
+    userId: ownerId,
+    isZip: false,
     isPreview,
     safeName,
-    blobPath,
+    blobPath: resolvedBlobPath,
+    generationId,
   };
+}
+
+async function listSortedGenerationClipBlobs(userId: string, generationId: string) {
+  const prefix = buildGenerationBlobPath(userId, generationId, '');
+  const blobPaths = await listGenerationBlobPaths(prefix);
+  const clipEntries: Array<{ index: number; entryName: string; blobPath: string }> = [];
+
+  for (const bp of blobPaths) {
+    const baseName = bp.split('/').pop() || '';
+    const match = baseName.match(/^short_(\d+)\.mp4$/i);
+    if (!match) continue;
+    const index = Number(match[1]);
+    clipEntries.push({
+      index,
+      entryName: buildUniqueShortFilename({ generationId, clipIndex: index }),
+      blobPath: bp,
+    });
+  }
+
+  clipEntries.sort((a, b) => a.index - b.index);
+  return clipEntries;
 }
 
 export async function HEAD(
@@ -108,16 +196,43 @@ export async function HEAD(
     const container = service.getContainerClient(AZURE_VIDEOS_CONTAINER);
     const blockBlob = container.getBlockBlobClient(resolved.blobPath);
     const exists = await blockBlob.exists();
+
     if (!exists) {
+      if (resolved.isZip) {
+        const clipEntries = await listSortedGenerationClipBlobs(
+          resolved.userId,
+          resolved.generationId
+        );
+        if (clipEntries.length > 0) {
+          return new Response(null, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/zip',
+              'Content-Disposition': `attachment; filename="${resolved.safeName}"`,
+              'Cache-Control': 'private, no-store',
+            },
+          });
+        }
+      }
       return new Response(null, { status: 404 });
     }
+
     const props = await blockBlob.getProperties();
+    const disposition = resolved.isPreview
+      ? `inline; filename="${resolved.safeName}"`
+      : `attachment; filename="${resolved.safeName}"`;
+
     return new Response(null, {
       status: 200,
       headers: {
         'Content-Type': resolved.isZip ? 'application/zip' : props.contentType || 'video/mp4',
-        ...(props.contentLength ? { 'Content-Length': String(props.contentLength) } : {}),
-        'Content-Disposition': `attachment; filename="${resolved.safeName}"`,
+        ...(typeof props.contentLength === 'number'
+          ? { 'Content-Length': String(props.contentLength) }
+          : {}),
+        'Accept-Ranges': 'bytes',
+        'Content-Disposition': disposition,
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   } catch {
@@ -135,49 +250,82 @@ export async function GET(
     if ('errorResponse' in resolved) return resolved.errorResponse;
 
     const service = getAzureBlobServiceClient();
-    if (service) {
-      const container = service.getContainerClient(AZURE_VIDEOS_CONTAINER);
-      const blockBlob = container.getBlockBlobClient(resolved.blobPath);
-      const exists = await blockBlob.exists();
-      if (!exists) {
-        return NextResponse.json({ error: 'Video file not found in storage.' }, { status: 404 });
-      }
-
-      if (resolved.isPreview && !resolved.isZip) {
-        const previewSasUrl = generateAzureBlobSasUrl(resolved.blobPath, 3600);
-        if (previewSasUrl) {
-          return NextResponse.redirect(previewSasUrl, 307);
-        }
-      } else {
-        const downloadSasUrl = generateAzureBlobSasUrl(resolved.blobPath, 3600, {
-          contentDisposition: `attachment; filename="${resolved.safeName}"`,
-          contentType: resolved.isZip ? 'application/zip' : 'video/mp4',
-        });
-        if (downloadSasUrl) {
-          return NextResponse.redirect(downloadSasUrl, 307);
-        }
-      }
+    if (!service) {
+      return NextResponse.json({ error: 'Cloud storage is not configured.' }, { status: 503 });
     }
 
-    // Fallback stream from private Azure Blob Storage with attachment headers
-    const { readableStream, contentLength, contentType } = await downloadBlobStream(resolved.blobPath);
-    if (!readableStream) {
+    const container = service.getContainerClient(AZURE_VIDEOS_CONTAINER);
+    const blockBlob = container.getBlockBlobClient(resolved.blobPath);
+    const exists = await blockBlob.exists();
+
+    if (!exists) {
+      if (resolved.isZip) {
+        const clipEntries = await listSortedGenerationClipBlobs(
+          resolved.userId,
+          resolved.generationId
+        );
+        if (clipEntries.length > 0) {
+          const zipStream = createStreamingZipFromAzureBlobs(clipEntries);
+          return new Response(zipStream, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/zip',
+              'Content-Disposition': `attachment; filename="${resolved.safeName}"`,
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+            },
+          });
+        }
+      }
       return NextResponse.json({ error: 'Video file not found in storage.' }, { status: 404 });
+    }
+
+    const rangeHeader = request.headers.get('range');
+    const streamRes = await downloadBlobStream(resolved.blobPath, rangeHeader);
+
+    if (streamRes.status === 416) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          ...(typeof streamRes.totalLength === 'number'
+            ? { 'Content-Range': `bytes */${streamRes.totalLength}` }
+            : {}),
+        },
+      });
+    }
+
+    if (!streamRes.readableStream) {
+      return NextResponse.json({ error: 'Video file stream unavailable.' }, { status: 404 });
     }
 
     const disposition = resolved.isPreview
       ? `inline; filename="${resolved.safeName}"`
       : `attachment; filename="${resolved.safeName}"`;
 
-    // @ts-expect-error Node.js Readable stream into Response
-    return new Response(readableStream, {
-      status: 200,
-      headers: {
-        'Content-Type': resolved.isZip ? 'application/zip' : contentType || 'video/mp4',
-        ...(contentLength ? { 'Content-Length': String(contentLength) } : {}),
-        'Content-Disposition': disposition,
-        'Cache-Control': 'private, no-store',
-      },
+    const headers: Record<string, string> = {
+      'Content-Type': resolved.isZip ? 'application/zip' : streamRes.contentType || 'video/mp4',
+      'Accept-Ranges': 'bytes',
+      'Content-Disposition': disposition,
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    };
+
+    if (typeof streamRes.contentLength === 'number') {
+      headers['Content-Length'] = String(streamRes.contentLength);
+    }
+
+    if (
+      streamRes.status === 206 &&
+      typeof streamRes.rangeStart === 'number' &&
+      typeof streamRes.rangeEnd === 'number' &&
+      typeof streamRes.totalLength === 'number'
+    ) {
+      headers['Content-Range'] = `bytes ${streamRes.rangeStart}-${streamRes.rangeEnd}/${streamRes.totalLength}`;
+    }
+
+    return new Response(nodeStreamToWebReadable(streamRes.readableStream), {
+      status: streamRes.status,
+      headers,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -185,3 +333,4 @@ export async function GET(
     return NextResponse.json({ error: msg || 'Failed to download video.' }, { status: 500 });
   }
 }
+

@@ -1,18 +1,81 @@
 import { NextResponse } from 'next/server';
-import { liveJobs } from '@/src/lib/clipforge-aws';
+import { liveJobs, type LiveSession } from '@/src/lib/clipforge-aws';
 import { getAuthenticatedUserProfile, getGenerationRecord } from '@/src/lib/supabase-store';
+import { getSupabaseAdminClient } from '@/src/lib/supabase/admin';
 import {
   AZURE_VIDEOS_CONTAINER,
   buildGenerationBlobPath,
   downloadBlobStream,
-  generateAzureBlobSasUrl,
   getAzureBlobServiceClient,
   isAzureStorageConfigured,
+  nodeStreamToWebReadable,
 } from '@/src/lib/azure-storage';
-import { buildUniqueShortFilename } from '@/src/shared/clipthat-config';
+import { buildUniqueShortFilename, extractClipIndex } from '@/src/shared/clipthat-config';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
+
+async function authorizeClipRequest(jobId: string, idxNum: number): Promise<
+  | { errorResponse: Response }
+  | {
+      ownerId: string;
+      blobPath: string;
+      downloadFilename: string;
+      session: LiveSession | undefined;
+    }
+> {
+  const authUser = await getAuthenticatedUserProfile().catch(() => null);
+  if (!authUser) {
+    return {
+      errorResponse: NextResponse.json({ detail: 'Authentication required.' }, { status: 401 }),
+    };
+  }
+
+  const session = liveJobs.get(jobId);
+  const savedGen = await getGenerationRecord(jobId).catch(() => null);
+  const admin = getSupabaseAdminClient();
+  const { data: genRow } = await admin
+    .from('generations')
+    .select('id, user_id')
+    .eq('id', jobId)
+    .maybeSingle();
+
+  const ownerId = session?.userId || savedGen?.userId || genRow?.user_id || null;
+  if (!ownerId) {
+    return {
+      errorResponse: NextResponse.json({ detail: 'Generation not found.' }, { status: 404 }),
+    };
+  }
+  if (ownerId !== authUser.id) {
+    return {
+      errorResponse: NextResponse.json({ detail: 'Access denied.' }, { status: 403 }),
+    };
+  }
+
+  const { data: files } = await admin
+    .from('generation_files')
+    .select('file_name, blob_path')
+    .eq('generation_id', jobId)
+    .eq('user_id', ownerId);
+
+  const matchedFile = Array.isArray(files)
+    ? files.find((f) => extractClipIndex(f.file_name, -1) === idxNum)
+    : undefined;
+
+  const blobPath =
+    matchedFile?.blob_path || buildGenerationBlobPath(ownerId, jobId, `short_${idxNum}.mp4`);
+  const downloadFilename = buildUniqueShortFilename({
+    generationId: jobId,
+    clipIndex: idxNum,
+  });
+
+  return {
+    ownerId,
+    blobPath,
+    downloadFilename,
+    session,
+  };
+}
 
 export async function HEAD(
   request: Request,
@@ -25,46 +88,45 @@ export async function HEAD(
       return new Response(null, { status: 400 });
     }
 
-    const url = new URL(request.url);
-    const dlParam = url.searchParams.get('dl');
-    const uniqueTag = (dlParam || Date.now().toString(36).slice(-4))
-      .replace(/[^a-zA-Z0-9]/g, '')
-      .slice(0, 8);
+    const resolved = await authorizeClipRequest(jobId, idxNum);
+    if ('errorResponse' in resolved) return resolved.errorResponse;
 
-    const session = liveJobs.get(jobId);
-    const savedGen = await getGenerationRecord(jobId).catch(() => null);
-    const authUser = await getAuthenticatedUserProfile().catch(() => null);
-    const downloadFilename = buildUniqueShortFilename({
-      generationId: jobId,
-      clipIndex: idxNum,
-      sourceTitle: session?.uploadFilename || savedGen?.youtubeUrl || null,
-      uniqueTag,
-    });
+    const url = new URL(request.url);
+    const isPreview = url.searchParams.get('preview') === '1';
+    const disposition = isPreview
+      ? `inline; filename="${resolved.downloadFilename}"`
+      : `attachment; filename="${resolved.downloadFilename}"`;
 
     if (isAzureStorageConfigured()) {
-      const userId = session?.userId || savedGen?.userId || authUser?.id || 'anonymous';
-      const blobPath = buildGenerationBlobPath(userId, jobId, `short_${idxNum}.mp4`);
       const service = getAzureBlobServiceClient();
-      const block = service?.getContainerClient(AZURE_VIDEOS_CONTAINER).getBlockBlobClient(blobPath);
+      const block = service
+        ?.getContainerClient(AZURE_VIDEOS_CONTAINER)
+        .getBlockBlobClient(resolved.blobPath);
       if (block && (await block.exists())) {
         const props = await block.getProperties();
         return new Response(null, {
           status: 200,
           headers: {
             'Content-Type': props.contentType || 'video/mp4',
-            ...(props.contentLength ? { 'Content-Length': String(props.contentLength) } : {}),
-            'Content-Disposition': `attachment; filename="${downloadFilename}"`,
+            ...(typeof props.contentLength === 'number'
+              ? { 'Content-Length': String(props.contentLength) }
+              : {}),
+            'Accept-Ranges': 'bytes',
+            'Content-Disposition': disposition,
+            'Cache-Control': 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
           },
         });
       }
     }
 
-    if (session && session.publicIp && !session.wiped) {
+    if (resolved.session && resolved.session.publicIp && !resolved.session.wiped) {
       return new Response(null, {
         status: 200,
         headers: {
           'Content-Type': 'video/mp4',
-          'Content-Disposition': `attachment; filename="${downloadFilename}"`,
+          'Content-Disposition': disposition,
+          'Cache-Control': 'private, no-store',
         },
       });
     }
@@ -86,75 +148,71 @@ export async function GET(
       return NextResponse.json({ detail: 'Invalid clip index.' }, { status: 400 });
     }
 
+    const resolved = await authorizeClipRequest(jobId, idxNum);
+    if ('errorResponse' in resolved) return resolved.errorResponse;
+
     const url = new URL(request.url);
     const isPreview = url.searchParams.get('preview') === '1';
-    const dlParam = url.searchParams.get('dl');
-    const uniqueTag = (dlParam || Date.now().toString(36).slice(-4))
-      .replace(/[^a-zA-Z0-9]/g, '')
-      .slice(0, 8);
-    const fileName = `short_${idxNum}.mp4`;
-
-    const session = liveJobs.get(jobId);
-    const savedGen = await getGenerationRecord(jobId).catch(() => null);
-    const authUser = await getAuthenticatedUserProfile().catch(() => null);
-    const userId = session?.userId || savedGen?.userId || authUser?.id || 'anonymous';
-    const downloadFilename = buildUniqueShortFilename({
-      generationId: jobId,
-      clipIndex: idxNum,
-      sourceTitle: session?.uploadFilename || savedGen?.youtubeUrl || null,
-      uniqueTag,
-    });
     const disposition = isPreview
-      ? `inline; filename="${downloadFilename}"`
-      : `attachment; filename="${downloadFilename}"`;
+      ? `inline; filename="${resolved.downloadFilename}"`
+      : `attachment; filename="${resolved.downloadFilename}"`;
 
-    // Prefer permanent Azure Blob Storage first once uploaded
     if (isAzureStorageConfigured()) {
-      const blobPath = buildGenerationBlobPath(userId, jobId, fileName);
       const service = getAzureBlobServiceClient();
-      const block = service?.getContainerClient(AZURE_VIDEOS_CONTAINER).getBlockBlobClient(blobPath);
+      const block = service
+        ?.getContainerClient(AZURE_VIDEOS_CONTAINER)
+        .getBlockBlobClient(resolved.blobPath);
 
-      try {
-        if (block && (await block.exists())) {
-          if (isPreview) {
-            const previewSasUrl = generateAzureBlobSasUrl(blobPath, 3600);
-            if (previewSasUrl) {
-              return NextResponse.redirect(previewSasUrl, 307);
-            }
-          } else {
-            const downloadSasUrl = generateAzureBlobSasUrl(blobPath, 3600, {
-              contentDisposition: `attachment; filename="${downloadFilename}"`,
-              contentType: 'video/mp4',
-            });
-            if (downloadSasUrl) {
-              return NextResponse.redirect(downloadSasUrl, 307);
-            }
-          }
+      if (block && (await block.exists())) {
+        const rangeHeader = request.headers.get('range');
+        const streamRes = await downloadBlobStream(resolved.blobPath, rangeHeader);
 
-          const { readableStream, contentLength, contentType } = await downloadBlobStream(blobPath);
-          if (readableStream) {
-            // @ts-expect-error Node stream to web response
-            return new Response(readableStream, {
-              status: 200,
-              headers: {
-                'Content-Type': contentType || 'video/mp4',
-                ...(contentLength ? { 'Content-Length': String(contentLength) } : {}),
-                'Content-Disposition': disposition,
-                'Cache-Control': 'private, no-store',
-              },
-            });
-          }
+        if (streamRes.status === 416) {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              ...(typeof streamRes.totalLength === 'number'
+                ? { 'Content-Range': `bytes */${streamRes.totalLength}` }
+                : {}),
+            },
+          });
         }
-      } catch {
-        // Blob not uploaded yet; fall back to live worker if still running
+
+        if (streamRes.readableStream) {
+          const headers: Record<string, string> = {
+            'Content-Type': streamRes.contentType || 'video/mp4',
+            'Accept-Ranges': 'bytes',
+            'Content-Disposition': disposition,
+            'Cache-Control': 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+          };
+
+          if (typeof streamRes.contentLength === 'number') {
+            headers['Content-Length'] = String(streamRes.contentLength);
+          }
+
+          if (
+            streamRes.status === 206 &&
+            typeof streamRes.rangeStart === 'number' &&
+            typeof streamRes.rangeEnd === 'number' &&
+            typeof streamRes.totalLength === 'number'
+          ) {
+            headers['Content-Range'] = `bytes ${streamRes.rangeStart}-${streamRes.rangeEnd}/${streamRes.totalLength}`;
+          }
+
+          return new Response(nodeStreamToWebReadable(streamRes.readableStream), {
+            status: streamRes.status,
+            headers,
+          });
+        }
       }
     }
 
-    if (session && session.publicIp && !session.wiped) {
+    if (resolved.session && resolved.session.publicIp && !resolved.session.wiped) {
       try {
         const upstream = await fetch(
-          `http://${session.publicIp}:8080/internal/download/clip/${idxNum}`,
-          { headers: { 'X-Job-Token': session.jobToken } }
+          `http://${resolved.session.publicIp}:8080/internal/download/clip/${idxNum}`,
+          { headers: { 'X-Job-Token': resolved.session.jobToken } }
         );
 
         if (upstream.ok && upstream.body) {
@@ -163,7 +221,8 @@ export async function GET(
             headers: {
               'Content-Type': 'video/mp4',
               'Content-Disposition': disposition,
-              'Cache-Control': 'no-store',
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
             },
           });
         }
@@ -181,3 +240,4 @@ export async function GET(
     return NextResponse.json({ detail: msg }, { status: 500 });
   }
 }
+
