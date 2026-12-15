@@ -24,6 +24,7 @@ import {
   liveJobs,
   makeEcsClient,
   normalizeRequestedShorts,
+  stopFargateTaskSafely,
   validateYoutubeUrl,
 } from '@/src/lib/clipforge-aws';
 import type { SubtitleCustomization } from '@/src/shared/types';
@@ -239,15 +240,29 @@ export async function POST(request: Request) {
     }...`;
 
     if (user) {
-      await createGenerationRecord({
-        jobId,
-        userId: user.id,
-        youtubeUrl: canonicalUrl,
-        requestedShorts,
-        tokensChargedMillitokens: requiredMillitokens,
-        subtitleSettings,
-        message: initMsg,
-      });
+      try {
+        await createGenerationRecord({
+          jobId,
+          userId: user.id,
+          youtubeUrl: canonicalUrl,
+          requestedShorts,
+          tokensChargedMillitokens: requiredMillitokens,
+          subtitleSettings,
+          message: initMsg,
+        });
+      } catch (dbErr) {
+        liveJobs.delete(jobId);
+        await stopFargateTaskSafely(cfg, ecs, taskArn, 'Failed to persist generation record').catch(
+          () => {}
+        );
+        await refundTokensForJob({
+          userId: user.id,
+          jobId,
+          ratio: 1.0,
+          reason: 'Refunded: generation job metadata failed to initialize',
+        }).catch(() => {});
+        throw dbErr;
+      }
     }
 
     const updatedUser = user

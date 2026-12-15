@@ -69,11 +69,11 @@ EGRESS_PER_GB_USD = 0.098
 
 MAX_VIDEO_DURATION_SEC = 1800  # 30 minutes hard gatekeeper
 SHORT_SINGLE_PASS_LIMIT_SEC = 120.0
-HARD_DISCOVERY_BUDGET_SEC = 65.0
-MAX_DISCOVERY_SAFETY_SEC = 90.0
+HARD_DISCOVERY_BUDGET_SEC = 22.0
+MAX_DISCOVERY_SAFETY_SEC = 32.0
 MAX_ACTIVE_PROCESSING_SEC = 480.0  # Hard 8-minute runtime guard prevents runaway tasks
 MAX_BEDROCK_CALLS_PER_JOB = 2
-MIN_SPEECH_WORDS = 40
+MIN_SPEECH_WORDS = 30
 
 try:
     POST_READY_RETENTION_SECONDS = max(
@@ -713,7 +713,7 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
 
 
 def _try_fetch_vtt(canonical_url: str, cookies_file: Optional[str]) -> Optional[str]:
-    """Best-effort 5s free subtitle check; avoids Whisper discovery scan completely when available."""
+    """Best-effort fast free subtitle check across English/Hindi auto/manual tracks."""
     try:
         sub_tmpl = os.path.join(JOB_DIR, "subs.%(ext)s")
         cmd = [
@@ -724,7 +724,7 @@ def _try_fetch_vtt(canonical_url: str, cookies_file: Optional[str]) -> Optional[
             "--write-subs",
             "--write-auto-subs",
             "--sub-langs",
-            "en,en-orig",
+            "en,en-orig,en-US,hi,hi-orig",
             "--sub-format",
             "vtt",
             "-o",
@@ -733,7 +733,7 @@ def _try_fetch_vtt(canonical_url: str, cookies_file: Optional[str]) -> Optional[
         if cookies_file and os.path.exists(cookies_file):
             cmd.extend(["--cookies", cookies_file])
         cmd.append(canonical_url)
-        subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10)
+        subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=12)
         return _find_downloaded_vtt()
     except Exception:
         return None
@@ -879,7 +879,7 @@ def _segments_to_words(segments: Any, offset_sec: float = 0.0) -> List[Dict[str,
     return words
 
 
-def _transcribe_single_pass_short(video_path: str) -> List[Dict[str, Any]]:
+def _transcribe_single_pass_short(video_path: str) -> tuple[List[Dict[str, Any]], Optional[str]]:
     cost_tracker.check_limits("before_short_transcribe")
     cost_tracker.record_whisper(is_discovery=False)
     _update_state(stage="transcribing", message="Extracting audio & syncing word captions...")
@@ -887,15 +887,18 @@ def _transcribe_single_pass_short(video_path: str) -> List[Dict[str, Any]]:
     _extract_audio_wav(video_path, audio_wav)
     model = _consume_preloaded_base_model()
     try:
-        segments, _ = model.transcribe(
+        segments, info = model.transcribe(
             audio_wav,
             word_timestamps=True,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 450},
             beam_size=1,
+            temperature=0.0,
+            compression_ratio_threshold=2.8,
             condition_on_previous_text=False,
         )
-        return _segments_to_words(segments, offset_sec=0.0)
+        lang = getattr(info, "language", None)
+        return _segments_to_words(segments, offset_sec=0.0), lang
     finally:
         del model
         gc.collect()
@@ -903,114 +906,164 @@ def _transcribe_single_pass_short(video_path: str) -> List[Dict[str, Any]]:
             os.remove(audio_wav)
 
 
-def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> List[Dict[str, Any]]:
-    """Stage 1 for long videos (> 120s) without subtitles: fast 'tiny' scan capped by time & cost guard."""
+def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> tuple[List[Dict[str, Any]], Optional[str]]:
+    """Stage 1 for long videos (> 120s) without subtitles: fast sampled 'tiny' scan with temperature=0.0."""
     cost_tracker.check_limits("before_discovery_scan")
     cost_tracker.record_whisper(is_discovery=True)
-    _update_state(stage="transcribing", message="Scanning video for viral hooks (0%)...")
-    audio_wav = os.path.join(JOB_DIR, "audio_discovery.wav")
-    _extract_audio_wav(video_path, audio_wav)
+    _update_state(stage="transcribing", message="Scanning video highlights (0%)...")
+
+    # Sample up to 3 distributed 65s windows across long videos so discovery takes ~10-18s total
+    if total_duration <= 210.0:
+        windows = [(0.0, min(total_duration, 210.0))]
+    else:
+        win_len = 65.0
+        windows = [
+            (0.0, win_len),
+            (max(0.0, total_duration * 0.38), win_len),
+            (max(0.0, min(total_duration - win_len, total_duration * 0.72)), win_len),
+        ]
+
+    slice_paths: List[tuple[float, str]] = []
+    def _extract_slice(idx_and_win: tuple[int, tuple[float, float]]) -> tuple[float, str]:
+        i, (ws, wd) = idx_and_win
+        p = os.path.join(JOB_DIR, f"disc_{i}.wav")
+        _extract_audio_wav(video_path, p, start_sec=ws, duration_sec=wd)
+        return ws, p
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(2, len(windows))) as pool:
+        slice_paths = list(pool.map(_extract_slice, enumerate(windows)))
+
     tiny_model = _load_whisper_model("tiny")
     words: List[Dict[str, Any]] = []
+    detected_lang: Optional[str] = None
     scan_start = time.monotonic()
-    last_pct = -1
 
     try:
-        segments, _ = tiny_model.transcribe(
-            audio_wav,
-            word_timestamps=False,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 500},
-            beam_size=1,
-            condition_on_previous_text=False,
-        )
-        for seg in segments:
+        for s_idx, (offset_s, audio_wav) in enumerate(slice_paths):
             cost_tracker.check_limits("during_discovery_scan")
-            text = (seg.text or "").strip()
-            if text:
-                parts = text.split()
-                s_t = float(seg.start)
-                e_t = max(s_t + 0.2, float(seg.end))
-                step = (e_t - s_t) / max(1, len(parts))
-                for idx, token in enumerate(parts):
-                    words.append(
-                        {
-                            "word": token,
-                            "start": round(s_t + idx * step, 3),
-                            "end": round(s_t + (idx + 1) * step, 3),
-                        }
-                    )
+            segments, info = tiny_model.transcribe(
+                audio_wav,
+                language=detected_lang,
+                word_timestamps=False,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 500},
+                beam_size=1,
+                temperature=0.0,
+                compression_ratio_threshold=2.8,
+                condition_on_previous_text=False,
+            )
+            if not detected_lang:
+                detected_lang = getattr(info, "language", None)
 
-            pct = min(99, max(1, int((float(seg.end) / max(1.0, total_duration)) * 100)))
-            if pct >= last_pct + 8:
-                last_pct = pct
-                _update_state(
-                    stage="transcribing",
-                    message=f"Scanning video for viral hooks ({pct}%)...",
-                )
+            for seg in segments:
+                text = (seg.text or "").strip()
+                if text:
+                    parts = text.split()
+                    s_t = float(seg.start) + offset_s
+                    e_t = max(s_t + 0.2, float(seg.end) + offset_s)
+                    step = (e_t - s_t) / max(1, len(parts))
+                    for idx, token in enumerate(parts):
+                        words.append(
+                            {
+                                "word": token,
+                                "start": round(s_t + idx * step, 3),
+                                "end": round(s_t + (idx + 1) * step, 3),
+                            }
+                        )
 
+                elapsed_scan = time.monotonic() - scan_start
+                if elapsed_scan >= HARD_DISCOVERY_BUDGET_SEC and len(words) >= MIN_SPEECH_WORDS:
+                    break
+                if elapsed_scan >= MAX_DISCOVERY_SAFETY_SEC:
+                    break
+
+            pct = min(99, int(((s_idx + 1) / max(1, len(slice_paths))) * 100))
+            _update_state(
+                stage="transcribing",
+                message=f"Scanning video highlights ({pct}%)...",
+            )
             elapsed_scan = time.monotonic() - scan_start
-            if elapsed_scan >= HARD_DISCOVERY_BUDGET_SEC and len(words) >= MIN_SPEECH_WORDS:
+            if (elapsed_scan >= HARD_DISCOVERY_BUDGET_SEC and len(words) >= MIN_SPEECH_WORDS) or elapsed_scan >= MAX_DISCOVERY_SAFETY_SEC:
                 logger.info(
-                    "Discovery scan budget %.1fs reached with %d words at %.1fs/%.1fs; advancing.",
+                    "Discovery scan finished in %.1fs with %d words (lang=%s); advancing.",
                     elapsed_scan,
                     len(words),
-                    float(seg.end),
-                    total_duration,
+                    detected_lang or "auto",
                 )
-                break
-            if elapsed_scan >= MAX_DISCOVERY_SAFETY_SEC:
-                logger.warning("Max discovery safety timeout %.1fs reached; advancing.", elapsed_scan)
                 break
     finally:
         del tiny_model
         gc.collect()
-        if os.path.exists(audio_wav):
-            os.remove(audio_wav)
+        for _, p in slice_paths:
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
 
-    return words
+    return words, detected_lang
 
 
 def _transcribe_selected_clips(
-    source_path: str, hooks: List[Dict[str, Any]], fallback_words: List[Dict[str, Any]]
+    source_path: str,
+    hooks: List[Dict[str, Any]],
+    fallback_words: List[Dict[str, Any]],
+    detected_language: Optional[str] = None,
 ) -> Dict[int, List[Dict[str, Any]]]:
     cost_tracker.check_limits("before_clip_sync")
     _update_state(
         stage="transcribing",
         message=f"Syncing word-accurate captions across {len(hooks)} selected Shorts...",
     )
+
+    # Pre-extract all selected clip WAVs concurrently before running Whisper
+    def _prep_wav(clip: Dict[str, Any]) -> tuple[int, float, float, str]:
+        idx = clip["index"]
+        start_s = float(clip["start_sec"])
+        clip_dur = max(1.0, float(clip["end_sec"]) - start_s)
+        clip_wav = os.path.join(JOB_DIR, f"clip_{idx}.wav")
+        _extract_audio_wav(source_path, clip_wav, start_sec=start_s, duration_sec=clip_dur)
+        return idx, start_s, float(clip["end_sec"]), clip_wav
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        prepped = list(pool.map(_prep_wav, hooks))
+
     model = _consume_preloaded_base_model()
     words_by_clip: Dict[int, List[Dict[str, Any]]] = {}
+    lang_hint = detected_language
 
     try:
-        for clip in hooks:
-            cost_tracker.check_limits(f"clip_sync_{clip['index']}")
+        for idx, start_s, end_s, clip_wav in prepped:
+            cost_tracker.check_limits(f"clip_sync_{idx}")
             cost_tracker.record_whisper(is_discovery=False)
-            idx = clip["index"]
-            start_s = float(clip["start_sec"])
-            clip_dur = max(1.0, float(clip["end_sec"]) - start_s)
-            clip_wav = os.path.join(JOB_DIR, f"clip_{idx}.wav")
             try:
-                _extract_audio_wav(source_path, clip_wav, start_sec=start_s, duration_sec=clip_dur)
-                segments, _ = model.transcribe(
+                segments, info = model.transcribe(
                     clip_wav,
+                    language=lang_hint,
                     word_timestamps=True,
                     vad_filter=True,
                     vad_parameters={"min_silence_duration_ms": 400},
                     beam_size=1,
+                    temperature=0.0,
+                    compression_ratio_threshold=2.8,
                     condition_on_previous_text=False,
                 )
+                if not lang_hint:
+                    lang_hint = getattr(info, "language", None)
                 clip_words = _segments_to_words(segments, offset_sec=start_s)
                 if not clip_words:
                     clip_words = [
                         w
                         for w in fallback_words
-                        if w["end"] >= start_s and w["start"] <= clip["end_sec"]
+                        if w["end"] >= start_s and w["start"] <= end_s
                     ]
                 words_by_clip[idx] = clip_words
             finally:
                 if os.path.exists(clip_wav):
-                    os.remove(clip_wav)
+                    try:
+                        os.remove(clip_wav)
+                    except OSError:
+                        pass
     finally:
         del model
         gc.collect()
@@ -1371,22 +1424,23 @@ def _probe_video_dimensions(media_path: str) -> Tuple[int, int]:
     return 1280, 720
 
 
-def _build_piecewise_crop_x_expr(samples: List[Tuple[float, float]]) -> str:
+def _build_piecewise_crop_x_expr(samples: List[Tuple[float, float]], crop_w: int = 1080) -> str:
     """Builds a compact FFmpeg per-frame linear interpolation expression clipped inside bounds."""
     if not samples:
-        return "(iw-1080)/2"
+        return f"(iw-{crop_w})/2"
     # Compress monotonic / near-stationary intermediate points so FFmpeg filtergraph stays lean
     reduced: List[Tuple[float, float]] = [samples[0]]
+    min_delta = max(4.0, crop_w * 0.015)
     for pt in samples[1:-1]:
         prev_t, prev_x = reduced[-1]
-        if abs(pt[1] - prev_x) >= 10.0 or (pt[0] - prev_t) >= 2.5:
+        if abs(pt[1] - prev_x) >= min_delta or (pt[0] - prev_t) >= 3.0:
             reduced.append(pt)
     if len(samples) > 1:
         reduced.append(samples[-1])
 
-    if len(reduced) == 1 or max(abs(p[1] - reduced[0][1]) for p in reduced) < 6.0:
+    if len(reduced) == 1 or max(abs(p[1] - reduced[0][1]) for p in reduced) < max(3.0, crop_w * 0.01):
         fixed_x = int(round(reduced[0][1]))
-        return f"clip({fixed_x},0,iw-1080)"
+        return f"clip({fixed_x},0,iw-{crop_w})"
 
     expr = f"{reduced[-1][1]:.1f}"
     for i in range(len(reduced) - 2, -1, -1):
@@ -1398,23 +1452,22 @@ def _build_piecewise_crop_x_expr(samples: List[Tuple[float, float]]) -> str:
             seg_expr = f"{x0:.1f}"
         else:
             seg_expr = f"({x0:.1f}+({slope:.2f})*(t-{t0:.2f}))"
-        if i == 0:
-            expr = f"if(lt(t,{t1:.2f}),{seg_expr},{expr})"
-        else:
-            expr = f"if(lt(t,{t1:.2f}),{seg_expr},{expr})"
-    return f"clip({expr},0,iw-1080)"
+        expr = f"if(lt(t,{t1:.2f}),{seg_expr},{expr})"
+    return f"clip({expr},0,iw-{crop_w})"
 
 
 def _compute_subject_tracking_crop(
-    source_path: str, start_sec: float, end_sec: float
+    source_path: str,
+    start_sec: float,
+    end_sec: float,
+    src_dims: Optional[Tuple[int, int]] = None,
 ) -> tuple[str, Dict[str, Any]]:
     """
-    Lightweight CPU-efficient dynamic subject tracking (haar face/profile + motion centroid fallback)
-    with temporal continuity scoring, deadzone stabilization, and exponential smoothing.
-    Returns (ffmpeg_vf_scale_and_crop, telemetry_dict).
+    Ultra-fast single-pass FFmpeg raw grayscale subject tracker (haar face + motion centroid fallback)
+    followed by native-resolution crop BEFORE scaling to 1080x1920 for 3x+ render & tracking speed.
     """
     try:
-        src_w, src_h = _probe_video_dimensions(source_path)
+        src_w, src_h = src_dims if src_dims else _probe_video_dimensions(source_path)
     except Exception:
         return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", {
             "mode": "center_fallback",
@@ -1427,16 +1480,18 @@ def _compute_subject_tracking_crop(
             "mode": "portrait_native",
         }
 
-    scaled_w = int(round(src_w * 1920.0 / max(1, src_h)))
-    if scaled_w % 2 != 0:
-        scaled_w += 1
-    scaled_w = max(1080, scaled_w)
-    max_crop_x = float(max(0, scaled_w - 1080))
+    # Compute 9:16 crop width at NATIVE source height (crop before upscale saves >65% pixel scaling work!)
+    crop_w = int(round(src_h * 1080.0 / 1920.0))
+    if crop_w % 2 != 0:
+        crop_w += 1
+    crop_w = min(src_w, max(2, crop_w))
+    even_src_h = src_h - (src_h % 2)
+    max_crop_x = float(max(0, src_w - crop_w))
     center_crop_x = max_crop_x / 2.0
 
-    if not SUBJECT_TRACKING or max_crop_x < 16:
+    if not SUBJECT_TRACKING or max_crop_x < 12:
         return (
-            f"scale={scaled_w}:1920,crop=1080:1920:x={(scaled_w - 1080) // 2}:y=0",
+            f"crop={crop_w}:{even_src_h}:x={(src_w - crop_w) // 2}:y=0,scale=1080:1920:flags=bilinear",
             {"mode": "center_disabled"},
         )
 
@@ -1446,12 +1501,14 @@ def _compute_subject_tracking_crop(
     except Exception as exc:
         logger.warning("OpenCV not installed; falling back to center crop (%s)", exc)
         return (
-            f"scale={scaled_w}:1920,crop=1080:1920:x={(scaled_w - 1080) // 2}:y=0",
+            f"crop={crop_w}:{even_src_h}:x={(src_w - crop_w) // 2}:y=0,scale=1080:1920:flags=bilinear",
             {"mode": "center_no_cv2"},
         )
 
     clip_dur = max(1.0, end_sec - start_sec)
-    sample_interval = 1.0 if clip_dur <= 60.0 else 1.5
+    sample_interval = 1.5 if clip_dur <= 60.0 else 2.0
+    sample_fps = 1.0 / sample_interval
+
     cascade_dir = getattr(getattr(cv2, "data", None), "haarcascades", "")
     cascade_cls = getattr(cv2, "CascadeClassifier", None) or getattr(
         getattr(cv2, "objdetect", None), "CascadeClassifier", None
@@ -1469,12 +1526,9 @@ def _compute_subject_tracking_crop(
         except Exception as exc:
             logger.warning("OpenCV haar cascade load warning: %s", exc)
 
-    cap = cv2.VideoCapture(source_path)
-    if not cap.isOpened():
-        return (
-            f"scale={scaled_w}:1920,crop=1080:1920:x={(scaled_w - 1080) // 2}:y=0",
-            {"mode": "center_capture_failed"},
-        )
+    proc_w = 240
+    proc_h = max(2, (int(round(src_h * (proc_w / max(1, src_w)))) // 2) * 2)
+    frame_size = proc_w * proc_h
 
     raw_anchors: List[Tuple[float, Optional[float]]] = []
     prev_small_gray: Any = None
@@ -1482,85 +1536,95 @@ def _compute_subject_tracking_crop(
     face_hits = 0
     motion_hits = 0
 
-    try:
-        rel_t = 0.0
-        while rel_t <= clip_dur + 0.01:
-            abs_ms = (start_sec + min(clip_dur, rel_t)) * 1000.0
-            cap.set(cv2.CAP_PROP_POS_MSEC, abs_ms)
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                raw_anchors.append((rel_t, None))
-                rel_t += sample_interval
-                continue
+    ff_cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-threads",
+        "1",
+        "-ss",
+        f"{start_sec:.2f}",
+        "-t",
+        f"{clip_dur:.2f}",
+        "-i",
+        source_path,
+        "-an",
+        "-sn",
+        "-dn",
+        "-vf",
+        f"fps={sample_fps:.4f},scale={proc_w}:{proc_h}:flags=fast_bilinear,format=gray",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "gray",
+        "pipe:1",
+    ]
+    ff_proc = _run_tracked_subprocess(ff_cmd, timeout=60, text=False)
+    raw_bytes = ff_proc.stdout if ff_proc.returncode == 0 and ff_proc.stdout else b""
+    num_frames = len(raw_bytes) // frame_size if frame_size > 0 else 0
 
-            fh, fw = frame.shape[:2]
-            proc_w = 320
-            proc_h = max(2, int(round(fh * (proc_w / max(1, fw)))))
-            small = cv2.resize(frame, (proc_w, proc_h), interpolation=cv2.INTER_AREA)
-            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            eq_gray = cv2.equalizeHist(gray)
+    for f_idx in range(num_frames):
+        rel_t = f_idx * sample_interval
+        chunk = raw_bytes[f_idx * frame_size : (f_idx + 1) * frame_size]
+        gray = np.frombuffer(chunk, dtype=np.uint8).reshape((proc_h, proc_w))
+        eq_gray = cv2.equalizeHist(gray)
 
-            candidates: List[Tuple[float, float]] = []  # (score, norm_cx)
-            if frontal is not None and not frontal.empty():
-                faces = frontal.detectMultiScale(
-                    eq_gray, scaleFactor=1.15, minNeighbors=4, minSize=(22, 22)
+        candidates: List[Tuple[float, float]] = []
+        if frontal is not None and not frontal.empty():
+            faces = frontal.detectMultiScale(
+                eq_gray, scaleFactor=1.18, minNeighbors=3, minSize=(18, 18)
+            )
+            for (fx, fy, fw_box, fh_box) in faces:
+                cx = (fx + fw_box * 0.5) / proc_w
+                area_ratio = (fw_box * fh_box) / float(frame_size)
+                dist_penalty = abs(cx - prev_cx) * 0.35
+                center_bonus = 0.08 * (1.0 - abs(cx - 0.5))
+                candidates.append((area_ratio * 2.5 + center_bonus - dist_penalty, cx))
+
+        if not candidates and profile is not None and not profile.empty():
+            p_faces = profile.detectMultiScale(
+                eq_gray, scaleFactor=1.2, minNeighbors=3, minSize=(18, 18)
+            )
+            for (fx, fy, fw_box, fh_box) in p_faces:
+                cx = (fx + fw_box * 0.5) / proc_w
+                area_ratio = (fw_box * fh_box) / float(frame_size)
+                candidates.append((area_ratio * 2.2 - abs(cx - prev_cx) * 0.35, cx))
+
+            if not candidates and (face_hits == 0 or f_idx % 2 == 0):
+                flipped = cv2.flip(eq_gray, 1)
+                pf_flip = profile.detectMultiScale(
+                    flipped, scaleFactor=1.2, minNeighbors=3, minSize=(18, 18)
                 )
-                for (fx, fy, fw_box, fh_box) in faces:
-                    cx = (fx + fw_box * 0.5) / proc_w
-                    area_ratio = (fw_box * fh_box) / float(proc_w * proc_h)
-                    dist_penalty = abs(cx - prev_cx) * 0.35
-                    center_bonus = 0.08 * (1.0 - abs(cx - 0.5))
-                    score = area_ratio * 2.5 + center_bonus - dist_penalty
-                    candidates.append((score, cx))
+                for (fx, fy, fw_box, fh_box) in pf_flip:
+                    cx = 1.0 - ((fx + fw_box * 0.5) / proc_w)
+                    area_ratio = (fw_box * fh_box) / float(frame_size)
+                    candidates.append((area_ratio * 2.1 - abs(cx - prev_cx) * 0.35, cx))
 
-            if not candidates and profile is not None and not profile.empty():
-                p_faces = profile.detectMultiScale(
-                    eq_gray, scaleFactor=1.15, minNeighbors=4, minSize=(22, 22)
-                )
-                for (fx, fy, fw_box, fh_box) in p_faces:
-                    cx = (fx + fw_box * 0.5) / proc_w
-                    area_ratio = (fw_box * fh_box) / float(proc_w * proc_h)
-                    candidates.append((area_ratio * 2.2 - abs(cx - prev_cx) * 0.35, cx))
-
-                if not candidates:
-                    flipped = cv2.flip(eq_gray, 1)
-                    pf_flip = profile.detectMultiScale(
-                        flipped, scaleFactor=1.15, minNeighbors=4, minSize=(22, 22)
-                    )
-                    for (fx, fy, fw_box, fh_box) in pf_flip:
-                        cx = 1.0 - ((fx + fw_box * 0.5) / proc_w)
-                        area_ratio = (fw_box * fh_box) / float(proc_w * proc_h)
-                        candidates.append((area_ratio * 2.1 - abs(cx - prev_cx) * 0.35, cx))
-
-            chosen_cx: Optional[float] = None
-            if candidates:
-                candidates.sort(key=lambda c: -c[0])
-                chosen_cx = max(0.08, min(0.92, candidates[0][1]))
+        chosen_cx: Optional[float] = None
+        if candidates:
+            candidates.sort(key=lambda c: -c[0])
+            chosen_cx = max(0.08, min(0.92, candidates[0][1]))
+            prev_cx = chosen_cx
+            face_hits += 1
+        elif prev_small_gray is not None:
+            diff = cv2.absdiff(gray, prev_small_gray)
+            _, thresh = cv2.threshold(diff, 22, 255, cv2.THRESH_BINARY)
+            _, xs = np.where(thresh > 0)
+            if len(xs) >= 30:
+                motion_cx = float(np.median(xs)) / proc_w
+                chosen_cx = max(0.1, min(0.9, motion_cx))
                 prev_cx = chosen_cx
-                face_hits += 1
-            elif prev_small_gray is not None:
-                diff = cv2.absdiff(gray, prev_small_gray)
-                _, thresh = cv2.threshold(diff, 22, 255, cv2.THRESH_BINARY)
-                ys, xs = np.where(thresh > 0)
-                if len(xs) >= 45:
-                    motion_cx = float(np.median(xs)) / proc_w
-                    chosen_cx = max(0.1, min(0.9, motion_cx))
-                    prev_cx = chosen_cx
-                    motion_hits += 1
+                motion_hits += 1
 
-            prev_small_gray = gray
-            raw_anchors.append((rel_t, chosen_cx))
-            rel_t += sample_interval
-    finally:
-        cap.release()
+        prev_small_gray = gray.copy()
+        raw_anchors.append((rel_t, chosen_cx))
 
     if face_hits == 0 and motion_hits == 0:
         return (
-            f"scale={scaled_w}:1920,crop=1080:1920:x={(scaled_w - 1080) // 2}:y=0",
+            f"crop={crop_w}:{even_src_h}:x={(src_w - crop_w) // 2}:y=0,scale=1080:1920:flags=bilinear",
             {"mode": "center_fallback_no_target", "samples": len(raw_anchors)},
         )
 
-    # Interpolate missing anchor points & smooth forward + backward to eliminate shake
     known = [(i, cx) for i, (_, cx) in enumerate(raw_anchors) if cx is not None]
     filled_cx: List[float] = []
     for i in range(len(raw_anchors)):
@@ -1582,7 +1646,6 @@ def _compute_subject_tracking_crop(
         else:
             filled_cx.append(0.5)
 
-    # EMA smoothing + deadzone (4% width hysteresis prevents nervous micro-jitter)
     smoothed: List[float] = [filled_cx[0]]
     for c in filled_cx[1:]:
         prev = smoothed[-1]
@@ -1596,13 +1659,13 @@ def _compute_subject_tracking_crop(
 
     pixel_samples: List[Tuple[float, float]] = []
     for (t_rel, _), cx_val in zip(raw_anchors, smoothed):
-        crop_x = max(0.0, min(max_crop_x, cx_val * scaled_w - 540.0))
+        crop_x = max(0.0, min(max_crop_x, cx_val * src_w - (crop_w / 2.0)))
         pixel_samples.append((t_rel, crop_x))
 
-    crop_x_expr = _build_piecewise_crop_x_expr(pixel_samples)
+    crop_x_expr = _build_piecewise_crop_x_expr(pixel_samples, crop_w=crop_w)
     xs_only = [p[1] for p in pixel_samples]
     return (
-        f"scale={scaled_w}:1920,crop=1080:1920:x='{crop_x_expr}':y=0",
+        f"crop={crop_w}:{even_src_h}:x='{crop_x_expr}':y=0,scale=1080:1920:flags=bilinear",
         {
             "mode": "subject_tracked",
             "face_hits": face_hits,
@@ -1616,7 +1679,11 @@ def _compute_subject_tracking_crop(
 
 
 def _render_single_clip(
-    source_path: str, words: List[Dict[str, Any]], clip: Dict[str, Any]
+    source_path: str,
+    words: List[Dict[str, Any]],
+    clip: Dict[str, Any],
+    src_dims: Optional[Tuple[int, int]] = None,
+    threads: int = 1,
 ) -> Dict[str, Any]:
     idx = clip["index"]
     ass_path = os.path.join(JOB_DIR, f"short_{idx}.ass")
@@ -1624,7 +1691,7 @@ def _render_single_clip(
     has_subs = _write_ass_subtitles(words, clip["start_sec"], clip["end_sec"], ass_path)
 
     vf, track_info = _compute_subject_tracking_crop(
-        source_path, float(clip["start_sec"]), float(clip["end_sec"])
+        source_path, float(clip["start_sec"]), float(clip["end_sec"]), src_dims=src_dims
     )
     clip["tracking"] = track_info
     logger.info(
@@ -1660,11 +1727,15 @@ def _render_single_clip(
             "-preset",
             "ultrafast",
             "-crf",
-            "24",
+            "25",
+            "-maxrate",
+            "3500k",
+            "-bufsize",
+            "7000k",
             "-pix_fmt",
             "yuv420p",
             "-threads",
-            "1",
+            str(max(1, threads)),
             "-c:a",
             "aac",
             "-b:a",
@@ -1696,6 +1767,11 @@ def _render_shorts_and_zip(
     cost_tracker.check_limits("before_render")
     _update_state(stage="rendering_shorts", message=f"Rendering {len(hooks)} vertical 1080x1920 Shorts...")
 
+    try:
+        src_dims: Optional[Tuple[int, int]] = _probe_video_dimensions(source_path)
+    except Exception:
+        src_dims = None
+
     completed_clips: List[Dict[str, Any]] = []
     completed_paths: List[str] = []
     guard_reason: Optional[str] = None
@@ -1713,9 +1789,17 @@ def _render_shorts_and_zip(
             break
 
         batch = hooks[offset : offset + batch_size]
+        clip_threads = 2 if len(batch) == 1 else 1
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as pool:
             futures = [
-                pool.submit(_render_single_clip, source_path, words_by_clip.get(clip["index"], []), clip)
+                pool.submit(
+                    _render_single_clip,
+                    source_path,
+                    words_by_clip.get(clip["index"], []),
+                    clip,
+                    src_dims,
+                    clip_threads,
+                )
                 for clip in batch
             ]
             for fut in futures:
@@ -1763,12 +1847,16 @@ def _run_pipeline() -> None:
         cost_tracker.check_limits("pipeline_start")
 
         canonical_yt_url: Optional[str] = None
+        vtt_future: Optional[concurrent.futures.Future[Optional[str]]] = None
+        vtt_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         if INPUT_MODE == "youtube":
             canonical_yt_url = _validate_youtube_url(YOUTUBE_URL)
             if WAIT_FOR_COOKIES and not YT_COOKIES_GZ_B64 and not YT_COOKIES_B64:
                 _update_state(stage="downloading_video", message="Syncing session cookies...")
                 cookies_ready_event.wait(timeout=15)
             cookies_file = _decode_cookies()
+            vtt_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            vtt_future = vtt_pool.submit(_try_fetch_vtt, canonical_yt_url, cookies_file)
             source_path, duration = _fetch_youtube_video(canonical_yt_url, cookies_file)
         else:
             upload_ready_event.wait(timeout=300)
@@ -1784,7 +1872,9 @@ def _run_pipeline() -> None:
 
         words_by_clip: Dict[int, List[Dict[str, Any]]] = {}
         if duration <= SHORT_SINGLE_PASS_LIMIT_SEC:
-            words = _transcribe_single_pass_short(source_path)
+            if vtt_pool:
+                vtt_pool.shutdown(wait=False)
+            words, _ = _transcribe_single_pass_short(source_path)
             word_count = len(words)
             _update_state(word_count=word_count)
             if word_count < MIN_SPEECH_WORDS:
@@ -1794,17 +1884,31 @@ def _run_pipeline() -> None:
                 words_by_clip[clip["index"]] = words
         else:
             discovery_words: List[Dict[str, Any]] = []
-            vtt_path = _try_fetch_vtt(canonical_yt_url, cookies_file) if canonical_yt_url else None
+            detected_lang: Optional[str] = None
+            vtt_path: Optional[str] = None
+            if vtt_future:
+                try:
+                    vtt_path = vtt_future.result(timeout=4)
+                except Exception:
+                    vtt_path = None
+                finally:
+                    if vtt_pool:
+                        vtt_pool.shutdown(wait=False)
+
             if vtt_path:
                 _update_state(stage="transcribing", message="Reading YouTube subtitles for instant highlight discovery...")
                 discovery_words = _parse_vtt_words(vtt_path)
+                vtt_name = os.path.basename(vtt_path).lower()
+                lang_match = re.search(r"\.([a-z]{2})(?:-[a-z0-9]+)?\.vtt$", vtt_name)
+                if lang_match:
+                    detected_lang = lang_match.group(1)
                 try:
                     os.remove(vtt_path)
                 except OSError:
                     pass
 
             if len(discovery_words) < MIN_SPEECH_WORDS:
-                discovery_words = _discover_hooks_fast_tiny(source_path, duration)
+                discovery_words, detected_lang = _discover_hooks_fast_tiny(source_path, duration)
 
             word_count = len(discovery_words)
             _update_state(word_count=word_count)
@@ -1812,7 +1916,9 @@ def _run_pipeline() -> None:
                 raise ValueError("No speech detected to generate Shorts.")
 
             hooks = _select_viral_hooks(discovery_words, duration)
-            words_by_clip = _transcribe_selected_clips(source_path, hooks, discovery_words)
+            words_by_clip = _transcribe_selected_clips(
+                source_path, hooks, discovery_words, detected_language=detected_lang
+            )
 
         completed_clips, partial_guard_triggered, _ = _render_shorts_and_zip(
             source_path, words_by_clip, hooks

@@ -68,6 +68,8 @@ export default function GenerateJobPage() {
   const [job, setJob] = useState<LiveJobStatus | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const refreshedTerminalRef = useRef<string | null>(null);
+  const pollInFlightRef = useRef<boolean>(false);
+  const consecutiveErrorsRef = useRef<number>(0);
 
   useEffect(() => {
     if (!loading && !user) {
@@ -76,16 +78,27 @@ export default function GenerateJobPage() {
   }, [loading, user, router, jobId]);
 
   const pollStatus = useCallback(async () => {
-    if (!jobId) return;
+    if (!jobId || pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
     try {
       const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
         cache: 'no-store',
+        signal: AbortSignal.timeout(12000),
       });
       if (!res.ok) {
+        if (res.status === 401) {
+          void refreshUser();
+          return;
+        }
         const body = (await res.json().catch(() => ({}))) as { detail?: string };
-        setFetchError(body.detail || 'Could not load job status.');
+        consecutiveErrorsRef.current += 1;
+        // Tolerate brief 502/503/504 hiccups while server recovers or restarts; show permanent 4xx or >=3 consecutive errors
+        if (res.status < 500 || consecutiveErrorsRef.current >= 3) {
+          setFetchError(body.detail || 'Could not load job status.');
+        }
         return;
       }
+      consecutiveErrorsRef.current = 0;
       const data = (await res.json()) as LiveJobStatus;
       setJob(data);
       setFetchError(null);
@@ -99,7 +112,12 @@ export default function GenerateJobPage() {
         void refreshUser();
       }
     } catch {
-      setFetchError('Connection interrupted while checking generation progress.');
+      consecutiveErrorsRef.current += 1;
+      if (consecutiveErrorsRef.current >= 3) {
+        setFetchError('Connection interrupted while checking generation progress.');
+      }
+    } finally {
+      pollInFlightRef.current = false;
     }
   }, [jobId, refreshUser]);
 

@@ -16,7 +16,7 @@ import {
   stopFargateTaskSafely,
   syncCookiesIfNeeded,
 } from '@/src/lib/clipforge-aws';
-import { ensureOutputsIngested } from '@/src/lib/azure-ingestion';
+import { ensureOutputsIngested, reconcileProcessingJob } from '@/src/lib/azure-ingestion';
 import { buildGenerationBlobPath, generateAzureBlobSasUrl } from '@/src/lib/azure-storage';
 import {
   buildUniqueShortFilename,
@@ -96,13 +96,17 @@ export async function GET(
       );
     }
 
-    const session = liveJobs.get(jobId);
+    let session = liveJobs.get(jobId);
     if (!session) {
       if (savedGen) {
-        if (savedGen.status === 'completed' || savedGen.stage === 'ready') {
+        if (
+          (savedGen.status === 'completed' || savedGen.stage === 'ready') &&
+          savedGen.clips &&
+          savedGen.clips.length > 0
+        ) {
           const userId = savedGen.userId || authUser.id;
           const sourceTitle = savedGen.youtubeUrl || null;
-          const clips = buildPermanentClips(userId, jobId, savedGen.clips || []);
+          const clips = buildPermanentClips(userId, jobId, savedGen.clips);
           const zipMeta = buildPermanentZip(jobId);
 
           return NextResponse.json({
@@ -130,21 +134,89 @@ export async function GET(
         }
 
         if (savedGen.status === 'processing') {
-          return NextResponse.json({
-            job_id: jobId,
-            stage: savedGen.stage || 'initializing',
-            status: 'processing',
-            message: savedGen.message || 'Your video is being generated in the background. Please wait.',
-            requested_shorts: savedGen.requestedShorts,
-            generated_shorts: savedGen.generatedShorts || 0,
-            clips: savedGen.clips || [],
-            zip_ready: false,
-            wiped: false,
-            expired: false,
-            self_destruct_remaining_sec: 0,
-            subtitle_settings: savedGen.subtitleSettings,
+          const reconciled = await reconcileProcessingJob({
+            jobId,
+            userId: savedGen.userId || authUser.id,
+            requestedShorts: savedGen.requestedShorts,
+            youtubeUrl: savedGen.youtubeUrl,
+            tokensChargedMillitokens: savedGen.tokensChargedMillitokens,
+            createdAt: savedGen.createdAt,
           });
+
+          if (reconciled.state === 'rehydrated') {
+            session = reconciled.session;
+          } else if (reconciled.state === 'completed') {
+            const refreshed = await getGenerationRecord(jobId);
+            const userId = refreshed?.userId || savedGen.userId || authUser.id;
+            const rawClips =
+              refreshed?.clips && refreshed.clips.length > 0
+                ? refreshed.clips
+                : Array.from({ length: reconciled.clipsCount }, (_, idx) => ({
+                    index: idx + 1,
+                    title: `Short #${idx + 1}`,
+                    duration_sec: 40,
+                  }));
+            const clips = buildPermanentClips(userId, jobId, rawClips);
+            const zipMeta = buildPermanentZip(jobId);
+
+            return NextResponse.json({
+              job_id: jobId,
+              stage: 'ready',
+              status: 'completed',
+              message:
+                refreshed?.message ||
+                'Generation completed and stored permanently in Azure Blob Storage.',
+              requested_shorts: refreshed?.requestedShorts || savedGen.requestedShorts,
+              generated_shorts: refreshed?.generatedShorts || clips.length,
+              clips,
+              zip_ready: clips.length > 0,
+              ...zipMeta,
+              source_title: refreshed?.youtubeUrl || savedGen.youtubeUrl || undefined,
+              wiped: false,
+              expired: false,
+              permanent: true,
+              self_destruct_remaining_sec: 0,
+              ready_at_ms: refreshed?.readyAt ? Date.parse(refreshed.readyAt) : Date.now(),
+              expires_at_ms: null,
+              retention_seconds: null,
+              subtitle_settings: refreshed?.subtitleSettings || savedGen.subtitleSettings,
+            });
+          } else if (reconciled.state === 'failed') {
+            return NextResponse.json({
+              job_id: jobId,
+              stage: 'failed',
+              status: 'failed',
+              message: reconciled.message,
+              error: reconciled.message,
+              requested_shorts: savedGen.requestedShorts,
+              generated_shorts: 0,
+              clips: [],
+              zip_ready: false,
+              wiped: false,
+              expired: false,
+              subtitle_settings: savedGen.subtitleSettings,
+              self_destruct_remaining_sec: 0,
+            });
+          } else {
+            return NextResponse.json({
+              job_id: jobId,
+              stage: savedGen.stage || 'initializing',
+              status: 'processing',
+              message:
+                savedGen.message || 'Your video is being generated in the background. Please wait.',
+              requested_shorts: savedGen.requestedShorts,
+              generated_shorts: savedGen.generatedShorts || 0,
+              clips: savedGen.clips || [],
+              zip_ready: false,
+              wiped: false,
+              expired: false,
+              self_destruct_remaining_sec: 0,
+              subtitle_settings: savedGen.subtitleSettings,
+            });
+          }
         }
+
+        if (!session && savedGen.status !== 'completed' && savedGen.stage !== 'ready') {
 
         return NextResponse.json({
           job_id: jobId,
@@ -161,6 +233,7 @@ export async function GET(
           subtitle_settings: savedGen.subtitleSettings,
           self_destruct_remaining_sec: 0,
         });
+        }
       }
 
       // Check permanent `generations` + `generation_files` tables directly
@@ -356,16 +429,29 @@ export async function GET(
       recordCostAudit(data, session);
 
       if (data.stage === 'ready') {
-        // Wait for Azure ingestion & Supabase save so all MP4s & ZIP are confirmed stored before marking ready & stopping Fargate
-        const ingestResult = await ensureOutputsIngested(session, data);
-        if (!ingestResult.success) {
+        // Trigger deduplicated streaming upload to Azure without blocking the HTTP status poll past 1.5s
+        // so Render never hits 502/504 gateway timeouts during large multi-clip transfers.
+        const ingestPromise = ensureOutputsIngested(session, data);
+        const raceResult = await Promise.race([
+          ingestPromise.then((res) => ({ done: true as const, res })),
+          new Promise<{ done: false }>((resolve) =>
+            setTimeout(() => resolve({ done: false }), 1500)
+          ),
+        ]);
+
+        if (!raceResult.done || !raceResult.res.success) {
+          session.stage = 'preparing_downloads';
           return NextResponse.json({
             job_id: jobId,
             stage: 'preparing_downloads',
-            message: 'Finalizing cloud upload to Azure Blob Storage...',
+            status: 'processing',
+            message: 'Saving generated Shorts permanently to Your Videos...',
             requested_shorts: session.requestedShorts,
-            generated_shorts: data.generated_shorts ?? 0,
+            generated_shorts: data.generated_shorts ?? data.clips?.length ?? 0,
             subtitle_settings: session.subtitleSettings,
+            cost_estimate_usd: session.costEstimateUsd,
+            cost_ceiling_usd: data.cost_ceiling_usd ?? session.costCeilingUsd,
+            elapsed_sec: data.elapsed_sec,
           });
         }
 
@@ -445,6 +531,19 @@ export async function GET(
         cost_ceiling_usd: data.cost_ceiling_usd ?? session.costCeilingUsd,
       });
     } catch {
+      if (session.ingestionPromise && !session.azureIngested) {
+        return NextResponse.json({
+          job_id: jobId,
+          stage: 'preparing_downloads',
+          status: 'processing',
+          message: 'Saving generated Shorts permanently to Your Videos...',
+          requested_shorts: session.requestedShorts,
+          subtitle_settings: session.subtitleSettings,
+          cost_estimate_usd: session.costEstimateUsd,
+          cost_ceiling_usd: session.costCeilingUsd,
+        });
+      }
+
       const { status, stoppedReason } = await resolveTaskStatusAndIp(cfg, ecs, session.taskArn);
       if (status === 'STOPPED') {
         if (session.stage === 'ready' || session.azureIngested) {
@@ -463,6 +562,42 @@ export async function GET(
             zip_ready: true,
             ...zipMeta,
             source_title: sourceTitle || undefined,
+            message: 'Outputs permanently stored in Azure Blob Storage.',
+            wiped: false,
+            expired: false,
+            permanent: true,
+            self_destruct_remaining_sec: 0,
+          });
+        }
+        const reconciled = await reconcileProcessingJob({
+          jobId,
+          userId: session.userId || authUser.id,
+          requestedShorts: session.requestedShorts,
+          youtubeUrl: session.youtubeUrl || session.uploadFilename,
+          tokensChargedMillitokens: session.tokensChargedMillitokens,
+        });
+        if (reconciled.state === 'completed') {
+          const freshGen = await getGenerationRecord(jobId).catch(() => savedGen);
+          const userId = session.userId || authUser.id;
+          const rawClips =
+            freshGen?.clips && freshGen.clips.length > 0
+              ? freshGen.clips
+              : Array.from({ length: reconciled.clipsCount }, (_, idx) => ({
+                  index: idx + 1,
+                  title: `Short #${idx + 1}`,
+                  duration_sec: 40,
+                }));
+          const clips = buildPermanentClips(userId, jobId, rawClips);
+          const zipMeta = buildPermanentZip(jobId);
+          liveJobs.delete(jobId);
+          return NextResponse.json({
+            job_id: jobId,
+            stage: 'ready',
+            status: 'completed',
+            clips,
+            zip_ready: true,
+            ...zipMeta,
+            source_title: session.uploadFilename || freshGen?.youtubeUrl || undefined,
             message: 'Outputs permanently stored in Azure Blob Storage.',
             wiped: false,
             expired: false,

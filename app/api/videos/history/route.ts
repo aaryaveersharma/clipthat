@@ -8,6 +8,7 @@ import {
   listGenerationBlobPaths,
 } from '@/src/lib/azure-storage';
 import { liveJobs } from '@/src/lib/clipforge-aws';
+import { reconcileProcessingJob, type ReconcileResult } from '@/src/lib/azure-ingestion';
 import {
   buildUniqueShortFilename,
   buildUniqueZipFilename,
@@ -221,13 +222,55 @@ export async function GET() {
         .limit(30);
 
       if (legacyJobs) {
+        const orphanedProcessing = legacyJobs
+          .filter((job) => !seenIds.has(job.job_id) && job.status === 'processing')
+          .slice(0, 6);
+
+        const reconcileResults = new Map<string, ReconcileResult>();
+        for (let i = 0; i < orphanedProcessing.length; i += 3) {
+          const batch = orphanedProcessing.slice(i, i + 3);
+          await Promise.all(
+            batch.map(async (job) => {
+              try {
+                const res = await reconcileProcessingJob({
+                  jobId: job.job_id,
+                  userId: user.id,
+                  requestedShorts: job.requested_shorts || 5,
+                  youtubeUrl: job.youtube_url,
+                  tokensChargedMillitokens: job.tokens_charged_millitokens,
+                  createdAt: job.created_at,
+                  existingBlobs,
+                });
+                reconcileResults.set(job.job_id, res);
+              } catch {
+                // Non-fatal; keep processing state
+              }
+            })
+          );
+        }
+
         for (const job of legacyJobs) {
           if (seenIds.has(job.job_id)) continue;
 
+          const rec = reconcileResults.get(job.job_id);
           const clips = Array.isArray(job.clips) ? job.clips : [];
-          const isProcessing = job.status === 'processing';
-          const isCompleted = job.status === 'completed' || job.stage === 'ready' || clips.length > 0;
-          const isFailed = job.status === 'failed';
+          let isProcessing = job.status === 'processing';
+          let isCompleted = job.status === 'completed' || job.stage === 'ready' || clips.length > 0;
+          let isFailed = job.status === 'failed';
+          let progressMessage = job.message || '';
+
+          if (isProcessing && rec) {
+            if (rec.state === 'completed') {
+              isProcessing = false;
+              isCompleted = true;
+              progressMessage = 'Generation complete and saved permanently to Your Videos.';
+            } else if (rec.state === 'failed') {
+              isProcessing = false;
+              isCompleted = false;
+              isFailed = true;
+              progressMessage = rec.message;
+            }
+          }
 
           if (isFailed) {
             const ageMs = Date.now() - Date.parse(job.updated_at || job.created_at || '');
@@ -240,7 +283,7 @@ export async function GET() {
             ? String(job.youtube_url).replace(/^Upload:\s*/i, '').replace(/\.[^/.]+$/, '')
             : 'Imported Video';
 
-          const sortedClips = [...clips]
+          let sortedClips = [...clips]
             .map((c: { index?: number; duration?: number; duration_sec?: number }, i: number) => ({
               clip: c,
               clipIdx: c.index || i + 1,
@@ -251,6 +294,24 @@ export async function GET() {
               return existingBlobs.has(bp);
             })
             .sort((a, b) => a.clipIdx - b.clipIdx);
+
+          if (isCompleted && sortedClips.length === 0 && existingBlobs) {
+            const jobPrefix = buildGenerationBlobPath(user.id, job.job_id, '');
+            const discovered: Array<{
+              clip: { index?: number; duration?: number; duration_sec?: number };
+              clipIdx: number;
+            }> = [];
+            for (const bp of existingBlobs) {
+              if (!bp.startsWith(jobPrefix)) continue;
+              const base = bp.split('/').pop() || '';
+              const m = base.match(/^short_(\d+)\.mp4$/i);
+              if (m) {
+                const idx = Number(m[1]);
+                discovered.push({ clip: { index: idx, duration_sec: 40 }, clipIdx: idx });
+              }
+            }
+            sortedClips = discovered.sort((a, b) => a.clipIdx - b.clipIdx);
+          }
 
           // Skip legacy completed records whose files no longer exist in storage
           if (isCompleted && !isProcessing && existingBlobs && sortedClips.length === 0) {
@@ -296,8 +357,9 @@ export async function GET() {
             sourceTitle: legacyTitle,
             sourceReference: job.youtube_url || '',
             status: isProcessing ? 'processing' : isFailed ? 'failed' : 'completed',
-            stage: job.stage || (isProcessing ? 'initializing' : 'ready'),
-            progressMessage: job.message || (isProcessing ? 'Your video is being generated. Please wait.' : ''),
+            stage: isCompleted ? 'ready' : isFailed ? 'failed' : job.stage || 'initializing',
+            progressMessage:
+              progressMessage || (isProcessing ? 'Your video is being generated. Please wait.' : ''),
             requestedShorts: job.requested_shorts || 5,
             shortsCount: isProcessing
               ? job.requested_shorts || 5
