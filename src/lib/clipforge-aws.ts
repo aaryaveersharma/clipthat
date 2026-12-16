@@ -9,9 +9,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import {
+  DEFAULT_MAX_VIDEO_DURATION_SEC,
   DEFAULT_SUBTITLE_SETTINGS,
   getPostReadyRetentionSeconds,
   sanitizeSubtitleSettings,
+  sanitizeVideoDurationLimitSec,
 } from '@/src/shared/clipthat-config';
 import { refundTokensForJob, updateGenerationRecord } from '@/src/lib/supabase-store';
 export { updateGenerationRecord };
@@ -21,7 +23,7 @@ export type { LiveJobStatus };
 export const USAGE_FILE = '/tmp/clipforge_monthly_usage.json';
 export const MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024;
 export const MAX_CONCURRENT_TASKS = 3;
-export const MAX_VIDEO_DURATION_SEC = 1800;
+export const MAX_VIDEO_DURATION_SEC = DEFAULT_MAX_VIDEO_DURATION_SEC;
 
 // Measured ap-southeast-2 (Sydney) rates:
 // 2 vCPU * $0.03885 + 4 GB * $0.00426 + Public IPv4 $0.00500 = $0.09974 / hr
@@ -30,6 +32,25 @@ export const EGRESS_PER_GB_USD = 0.098;
 export const BEDROCK_TYPICAL_JOB_USD = 0.000246;
 export const MAX_JOB_WALL_MS = 15 * 60 * 1000;
 
+export function getWallClockLimitMs(maxVideoDurationSec?: number | null): number {
+  const limit = sanitizeVideoDurationLimitSec(maxVideoDurationSec ?? DEFAULT_MAX_VIDEO_DURATION_SEC);
+  if (limit >= 10800) return 38 * 60 * 1000;
+  if (limit >= 7200) return 30 * 60 * 1000;
+  if (limit >= 3600) return 22 * 60 * 1000;
+  return MAX_JOB_WALL_MS;
+}
+
+export function getScaledMinJobCostCeilingUsd(
+  baseMinCeilingUsd: number,
+  maxVideoDurationSec?: number | null
+): number {
+  const limit = sanitizeVideoDurationLimitSec(maxVideoDurationSec ?? DEFAULT_MAX_VIDEO_DURATION_SEC);
+  if (limit >= 10800) return Math.max(baseMinCeilingUsd, 0.085);
+  if (limit >= 7200) return Math.max(baseMinCeilingUsd, 0.065);
+  if (limit >= 3600) return Math.max(baseMinCeilingUsd, 0.045);
+  return baseMinCeilingUsd;
+}
+
 export interface LiveSession {
   jobId: string;
   userId?: string | null;
@@ -37,6 +58,7 @@ export interface LiveSession {
   taskArn: string;
   publicIp: string | null;
   inputMode: 'youtube' | 'upload';
+  maxVideoDurationSec?: number;
   requestedShorts: number;
   subtitleSettings?: SubtitleCustomization;
   costEstimateUsd: number;
@@ -138,6 +160,7 @@ export function estimateJobCost(params: {
   requestedShorts: number;
   inputMode: 'youtube' | 'upload';
   durationSec?: number | null;
+  maxVideoDurationSec?: number | null;
   cfg: ReturnType<typeof getEnvConfig>;
   ceilingOverrideUsd?: number | null;
 }): {
@@ -146,24 +169,42 @@ export function estimateJobCost(params: {
   expectedRuntimeSec: number;
   exceedsCeiling: boolean;
 } {
-  const { requestedShorts, inputMode, durationSec, cfg, ceilingOverrideUsd } = params;
-  const bootAndFetchSec = inputMode === 'youtube' ? 40 : 25;
+  const { requestedShorts, inputMode, durationSec, maxVideoDurationSec, cfg, ceilingOverrideUsd } = params;
+  const effectiveMaxDuration = sanitizeVideoDurationLimitSec(
+    maxVideoDurationSec ?? DEFAULT_MAX_VIDEO_DURATION_SEC
+  );
+  const bootAndFetchSec =
+    inputMode === 'youtube'
+      ? effectiveMaxDuration >= 7200
+        ? 95
+        : effectiveMaxDuration >= 3600
+        ? 65
+        : 40
+      : 25;
   const discoverySec =
     durationSec && durationSec <= 120
       ? 15
       : durationSec
-      ? Math.min(65, Math.max(20, durationSec * 0.05))
+      ? Math.min(75, Math.max(20, durationSec * 0.05))
+      : effectiveMaxDuration >= 7200
+      ? 68
+      : effectiveMaxDuration >= 3600
+      ? 55
       : 45;
-  const perShortSec = 18;
+  const perShortSec = 22;
   const expectedRuntimeSec = Math.round(
     bootAndFetchSec + discoverySec + requestedShorts * perShortSec
   );
   const fargateIpUsd = (expectedRuntimeSec / 3600) * FARGATE_HOURLY_TOTAL_USD;
-  const egressUsd = ((requestedShorts * 5.5) / 1024) * EGRESS_PER_GB_USD;
+  const egressUsd = ((requestedShorts * 6.5) / 1024) * EGRESS_PER_GB_USD;
   const estimatedUsd = Number((fargateIpUsd + BEDROCK_TYPICAL_JOB_USD + egressUsd).toFixed(6));
 
-  const baseCeiling = Math.max(
+  const scaledMinCeiling = getScaledMinJobCostCeilingUsd(
     cfg.minJobCostCeilingUsd,
+    effectiveMaxDuration
+  );
+  const baseCeiling = Math.max(
+    scaledMinCeiling,
     requestedShorts * cfg.maxCostPerShortUsd
   );
   const ceilingUsd =
@@ -325,6 +366,7 @@ export async function launchFargateTask(params: {
   inputMode: 'youtube' | 'upload';
   youtubeUrl?: string;
   requestedShorts?: number;
+  maxVideoDurationSec?: number;
   subtitleSettings?: SubtitleCustomization;
   costCeilingOverrideUsd?: number | null;
   simulateOverBudgetStage?: string | null;
@@ -337,18 +379,25 @@ export async function launchFargateTask(params: {
     inputMode,
     youtubeUrl = '',
     requestedShorts = 5,
+    maxVideoDurationSec = DEFAULT_MAX_VIDEO_DURATION_SEC,
     subtitleSettings = DEFAULT_SUBTITLE_SETTINGS,
     costCeilingOverrideUsd = null,
     simulateOverBudgetStage = null,
   } = params;
 
   const sub = sanitizeSubtitleSettings(subtitleSettings);
+  const effectiveMaxDuration = sanitizeVideoDurationLimitSec(maxVideoDurationSec);
+  const scaledMinCeiling = getScaledMinJobCostCeilingUsd(
+    cfg.minJobCostCeilingUsd,
+    effectiveMaxDuration
+  );
 
   const envList: Array<{ name: string; value: string }> = [
     { name: 'AWS_REGION', value: cfg.region },
     { name: 'MAX_MONTHLY_JOBS', value: String(cfg.maxMonthlyJobs) },
     { name: 'MAX_COST_PER_SHORT_USD', value: String(cfg.maxCostPerShortUsd) },
-    { name: 'MIN_JOB_COST_CEILING_USD', value: String(cfg.minJobCostCeilingUsd) },
+    { name: 'MIN_JOB_COST_CEILING_USD', value: String(scaledMinCeiling) },
+    { name: 'MAX_VIDEO_DURATION_SEC', value: String(effectiveMaxDuration) },
     { name: 'REQUESTED_SHORTS', value: String(requestedShorts) },
     { name: 'JOB_ID', value: jobId },
     { name: 'JOB_TOKEN', value: jobToken },
@@ -733,15 +782,17 @@ export function startBackgroundSweeper(): void {
         }
 
         // Autonomous wall-clock ceiling guard
+        const sessionWallLimitMs = getWallClockLimitMs(session.maxVideoDurationSec);
         if (
           session.stage !== 'ready' &&
-          now - session.startedAtMs > MAX_JOB_WALL_MS &&
+          now - session.startedAtMs > sessionWallLimitMs &&
           !session.cancellationInProgress
         ) {
+          const limitMins = Math.round(sessionWallLimitMs / 60000);
           console.warn(
-            `[WALLCLOCK_WATCHDOG] Job ${jobId} exceeded 15-minute ceiling. Stopping Fargate task ${session.taskArn}...`
+            `[WALLCLOCK_WATCHDOG] Job ${jobId} exceeded ${limitMins}-minute ceiling. Stopping Fargate task ${session.taskArn}...`
           );
-          await cancelJobSafely(jobId, 'WALLCLOCK: Exceeded 15-minute processing limit');
+          await cancelJobSafely(jobId, `WALLCLOCK: Exceeded ${limitMins}-minute processing limit`);
           continue;
         }
 

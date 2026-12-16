@@ -120,6 +120,7 @@ export interface PublicUserProfile {
     status: 'waitlisted' | 'invited' | 'archived' | null;
     registeredAt: string | null;
   };
+  maxVideoDurationSec: number;
   createdAt: string;
 }
 
@@ -235,6 +236,7 @@ export interface AdminUserSummary {
   currentMillitokens: number;
   totalPurchasedMillitokens: number;
   totalUsedMillitokens: number;
+  maxVideoDurationSec: number;
   lastActiveAt: string | null;
   createdAt: string;
 }

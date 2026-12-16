@@ -18,13 +18,17 @@ import {
   Youtube,
 } from 'lucide-react';
 import {
+  DEFAULT_MAX_VIDEO_DURATION_SEC,
   DEFAULT_SUBTITLE_SETTINGS,
+  formatDurationLimitLabel,
   formatTokenCount,
+  INR_PER_TEN_TOKENS,
   shortsToMillitokens,
   SUBTITLE_COLOR_PRESETS,
   SUBTITLE_OUTLINE_PRESETS,
   VERIFIED_SUBTITLE_FONTS,
 } from '@/src/shared/clipthat-config';
+import { formatCurrencyAmount, type CurrencyContext } from '@/src/lib/currency';
 import {
   clearPendingUrl,
   readPendingUrl,
@@ -36,7 +40,6 @@ import { CurvedSplitDivider } from '@/src/components/CurvedSplitDivider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
 import {
   formatVideoDuration,
-  MAX_DIRECT_UPLOAD_DURATION_SEC,
   validateSelectedVideoFile,
   type ValidatedClientVideo,
 } from '@/src/lib/client-video-validation';
@@ -89,6 +92,7 @@ function DashboardContent() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [currencyCtx, setCurrencyCtx] = useState<CurrencyContext | null>(null);
   const [insufficientModal, setInsufficientModal] = useState<{
     required: number;
     available: number;
@@ -112,6 +116,22 @@ function DashboardContent() {
       if (saved) setYoutubeUrl(saved);
     }
   }, [searchParams]);
+
+  // Automatically detect visitor country & local currency on arrival
+  useEffect(() => {
+    let active = true;
+    fetch('/api/currency/context', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: (CurrencyContext & { ok?: boolean }) | null) => {
+        if (active && data && data.currencyCode) {
+          setCurrencyCtx(data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Redirect anonymous visitors to /auth; hydrate saved preferences once authenticated
   useEffect(() => {
@@ -237,13 +257,16 @@ function DashboardContent() {
     }
   };
 
+  const userMaxDurationSec = user?.maxVideoDurationSec || DEFAULT_MAX_VIDEO_DURATION_SEC;
+  const userMaxDurationLabel = formatDurationLimitLabel(userMaxDurationSec);
+
   const handleVideoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setErrorMsg(null);
     setValidatingVideo(true);
     try {
-      const validated = await validateSelectedVideoFile(file);
+      const validated = await validateSelectedVideoFile(file, userMaxDurationSec);
       setSelectedVideo(validated);
       setPendingVideoUpload(null);
       setYoutubeUrl('');
@@ -365,9 +388,9 @@ function DashboardContent() {
       return;
     }
 
-    if (selectedVideo && selectedVideo.durationSec > MAX_DIRECT_UPLOAD_DURATION_SEC) {
+    if (selectedVideo && selectedVideo.durationSec > userMaxDurationSec) {
       setErrorMsg(
-        `Video duration (${formatVideoDuration(selectedVideo.durationSec)}) exceeds the 30-minute maximum limit.`
+        `Video duration (${formatVideoDuration(selectedVideo.durationSec)}) exceeds your ${userMaxDurationLabel} maximum limit.`
       );
       return;
     }
@@ -552,7 +575,7 @@ function DashboardContent() {
                   type="button"
                   onClick={handlePlusUploadClick}
                   disabled={isSubmitting || validatingVideo}
-                  title="Upload a video from your device (max 30 min)"
+                  title={`Upload a video from your device (max ${userMaxDurationLabel})`}
                   aria-label="Upload a video from your device"
                   className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 flex items-center justify-center text-white/90 transition-colors shrink-0 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                 >
@@ -571,7 +594,7 @@ function DashboardContent() {
                   ) : selectedVideo ? (
                     <>
                       <Film className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Video Ready · Max 30 min</span>
+                      <span>Video Ready · Max {userMaxDurationLabel}</span>
                     </>
                   ) : (
                     <>
@@ -1095,7 +1118,7 @@ function DashboardContent() {
                     number: 1,
                     title: 'Paste a public YouTube link or upload a video',
                     description:
-                      'Supports podcasts, interviews, commentary, and long-form videos up to 30 minutes.',
+                      `Supports podcasts, interviews, commentary, and long-form videos up to ${userMaxDurationLabel}.`,
                     active: true,
                   },
                   {
@@ -1106,9 +1129,9 @@ function DashboardContent() {
                   },
                   {
                     number: 3,
-                    title: 'Download MP4s or ZIP anytime',
+                    title: 'Download MP4 Shorts anytime',
                     description:
-                      'Completed vertical Shorts save permanently to your Your Videos library for 1-click MP4 and ZIP downloads.',
+                      'Completed vertical Shorts save permanently to your Your Videos library for instant 1-click MP4 downloads.',
                   },
                 ]}
               />
@@ -1133,7 +1156,7 @@ function DashboardContent() {
                       number: 1,
                       title: 'Choose speech-driven videos',
                       description:
-                        'Strong spoken hooks, debates, and Q&A segments yield tighter 30–59 second vertical stories.',
+                        'Strong spoken hooks, debates, and Q&A segments yield tighter ~60-second vertical stories.',
                     },
                     {
                       number: 2,
@@ -1154,7 +1177,16 @@ function DashboardContent() {
               <div className="pt-4 border-t border-black/[0.08] flex flex-col items-start gap-3">
                 <span className="text-sm font-medium text-[#141A12]/80 inline-flex items-center gap-1.5 tabular-nums">
                   <Coins className="w-4 h-4 text-[#2B74E4]" />
-                  <span>₹249 = 10 tokens · 50 Shorts</span>
+                  <span>
+                    {currencyCtx && currencyCtx.currencyCode !== 'INR'
+                      ? `${formatCurrencyAmount(
+                          currencyCtx.bundlePriceLocal,
+                          currencyCtx.currencyCode,
+                          currencyCtx.locale,
+                          currencyCtx.decimals
+                        )} (~₹${INR_PER_TEN_TOKENS}) = 10 tokens · 50 Shorts`
+                      : `₹${INR_PER_TEN_TOKENS} = 10 tokens · 50 Shorts`}
+                  </span>
                 </span>
                 <Link href="/buy-tokens" className="btn-clipthat-black text-xs sm:text-sm">
                   Buy Tokens

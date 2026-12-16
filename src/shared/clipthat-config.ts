@@ -21,6 +21,38 @@ export const MILLITOKENS_PER_SHORT = 200; // 0.2 tokens exact integer representa
 export const MIN_PURCHASE_INR = 99;
 export const MAX_PURCHASE_INR = 10000;
 
+export const DEFAULT_MAX_VIDEO_DURATION_SEC = 1800; // 30 minutes global default
+export const ALLOWED_VIDEO_DURATION_LIMITS = [1800, 3600, 7200, 10800] as const;
+export type AllowedVideoDurationLimitSec = (typeof ALLOWED_VIDEO_DURATION_LIMITS)[number];
+
+export const VIDEO_DURATION_LIMIT_OPTIONS: ReadonlyArray<{
+  seconds: AllowedVideoDurationLimitSec;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  { seconds: 1800, label: '30 minutes', shortLabel: '30m (Default)', description: 'Standard platform cap' },
+  { seconds: 3600, label: '60 minutes', shortLabel: '60m (1 hour)', description: 'Extended podcast / interview cap' },
+  { seconds: 7200, label: '2 hours', shortLabel: '2 hours', description: 'Long-form stream & episode cap' },
+  { seconds: 10800, label: '3 hours', shortLabel: '3 hours', description: 'Maximum extended creator cap' },
+];
+
+export function sanitizeVideoDurationLimitSec(raw: unknown): AllowedVideoDurationLimitSec {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (Number.isFinite(num)) {
+    for (const allowed of ALLOWED_VIDEO_DURATION_LIMITS) {
+      if (Math.round(num) === allowed) return allowed;
+    }
+  }
+  return DEFAULT_MAX_VIDEO_DURATION_SEC;
+}
+
+export function formatDurationLimitLabel(seconds: number | null | undefined): string {
+  const clean = sanitizeVideoDurationLimitSec(seconds ?? DEFAULT_MAX_VIDEO_DURATION_SEC);
+  const matched = VIDEO_DURATION_LIMIT_OPTIONS.find((opt) => opt.seconds === clean);
+  return matched ? matched.label : '30 minutes';
+}
+
 // Referral configuration: payout remains disabled until conflicting policy is resolved
 export const REFERRAL_MAX_TOKENS = 10;
 export const REFERRAL_SIGNUP_TOKENS = 5;
@@ -236,7 +268,7 @@ export const GENERATION_STAGE_ORDER = [
   {
     id: 'preparing_downloads',
     title: 'Preparing Downloads',
-    description: 'Packaging individual MP4 clips and ZIP archive.',
+    description: 'Finalizing individual vertical MP4 clips.',
   },
   {
     id: 'ready',

@@ -8,9 +8,9 @@ import {
 import { getSupabaseAdminClient } from '@/src/lib/supabase/admin';
 import {
   getEnvConfig,
+  getWallClockLimitMs,
   liveJobs,
   makeEcsClient,
-  MAX_JOB_WALL_MS,
   recordCostAudit,
   resolveTaskStatusAndIp,
   stopFargateTaskSafely,
@@ -315,16 +315,18 @@ export async function GET(
     const ecs = makeEcsClient(cfg);
 
     // Hard server-side wall-clock ceiling guard
+    const wallClockLimitMs = getWallClockLimitMs(session.maxVideoDurationSec);
     if (
       session.stage !== 'ready' &&
       !session.azureIngested &&
-      Date.now() - session.startedAtMs > MAX_JOB_WALL_MS
+      Date.now() - session.startedAtMs > wallClockLimitMs
     ) {
+      const limitMins = Math.round(wallClockLimitMs / 60000);
       await stopFargateTaskSafely(
         cfg,
         ecs,
         session.taskArn,
-        'Runaway job exceeded 15-minute server wall-clock ceiling'
+        `Runaway job exceeded ${limitMins}-minute server wall-clock ceiling`
       );
       if (session.userId) {
         await refundTokensForJob({
@@ -338,7 +340,7 @@ export async function GET(
         status: 'failed',
         stage: 'failed',
         zipReady: false,
-        message: 'Processing exceeded the 15-minute limit. Your tokens have been refunded.',
+        message: `Processing exceeded the ${limitMins}-minute limit. Your tokens have been refunded.`,
       });
       session.stage = 'failed';
       liveJobs.delete(jobId);

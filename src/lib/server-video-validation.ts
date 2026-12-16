@@ -1,4 +1,8 @@
 import path from 'node:path';
+import {
+  DEFAULT_MAX_VIDEO_DURATION_SEC,
+  formatDurationLimitLabel,
+} from '@/src/shared/clipthat-config';
 
 export const ALLOWED_VIDEO_EXTENSIONS = new Set([
   '.mp4',
@@ -35,7 +39,7 @@ export const REJECTED_NON_VIDEO_EXTENSIONS = new Set([
   '.flac',
 ]);
 
-export const MAX_UPLOAD_DURATION_SEC = 1800; // 30 minutes
+export const MAX_UPLOAD_DURATION_SEC = DEFAULT_MAX_VIDEO_DURATION_SEC; // 30 minutes default
 export const MAX_UPLOAD_SIZE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 
 export interface UploadMetadataValidationResult {
@@ -58,6 +62,7 @@ export function validateUploadMetadata(params: {
   mimeType: string;
   sizeBytes: number;
   clientDurationSec?: number | null;
+  maxDurationSec?: number;
 }): UploadMetadataValidationResult | UploadMetadataValidationError {
   const ext = path.extname(params.fileName || '').toLowerCase();
   const mime = (params.mimeType || '').trim().toLowerCase();
@@ -94,15 +99,20 @@ export function validateUploadMetadata(params: {
     return { ok: false, status: 413, detail: 'Upload exceeds 2 GB maximum size limit.' };
   }
 
+  const effectiveMaxDuration =
+    typeof params.maxDurationSec === 'number' && params.maxDurationSec > 0
+      ? params.maxDurationSec
+      : MAX_UPLOAD_DURATION_SEC;
+
   if (
     typeof params.clientDurationSec === 'number' &&
     Number.isFinite(params.clientDurationSec) &&
-    params.clientDurationSec > MAX_UPLOAD_DURATION_SEC
+    params.clientDurationSec > effectiveMaxDuration
   ) {
     return {
       ok: false,
       status: 400,
-      detail: 'Please upload a video 30 minutes or shorter.',
+      detail: `Please upload a video ${formatDurationLimitLabel(effectiveMaxDuration)} or shorter.`,
     };
   }
 

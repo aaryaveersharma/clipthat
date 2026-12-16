@@ -1,12 +1,15 @@
 import crypto from 'node:crypto';
 import type { User } from '@supabase/supabase-js';
 import {
+  DEFAULT_MAX_VIDEO_DURATION_SEC,
   DEFAULT_SUBTITLE_SETTINGS,
+  formatDurationLimitLabel,
   getPostReadyRetentionSeconds,
   isReferralRewardsEnabled,
   MILLITOKENS_PER_TOKEN,
   REFERRAL_MAX_TOKENS,
   sanitizeSubtitleSettings,
+  sanitizeVideoDurationLimitSec,
 } from '@/src/shared/clipthat-config';
 import { getSupabaseAdminClient } from '@/src/lib/supabase/admin';
 import { createSupabaseServerClient } from '@/src/lib/supabase/server';
@@ -70,6 +73,7 @@ interface ProfileRow {
   referred_by_user_id: string | null;
   default_shorts: number;
   subtitle_settings: Partial<SubtitleCustomization> | null;
+  max_video_duration_sec?: number | null;
   last_active_at: string | null;
   created_at: string;
   updated_at: string;
@@ -213,6 +217,9 @@ function mapProfileToPublic(
       status: waitlist?.status || null,
       registeredAt: waitlist?.created_at || null,
     },
+    maxVideoDurationSec: sanitizeVideoDurationLimitSec(
+      row.max_video_duration_sec ?? DEFAULT_MAX_VIDEO_DURATION_SEC
+    ),
     createdAt: row.created_at,
   };
 }
@@ -799,24 +806,35 @@ export async function getAdminOverviewStats(): Promise<AdminOverviewStats> {
 
 export async function listAdminUsers(searchQuery = ''): Promise<AdminUserSummary[]> {
   const admin = getSupabaseAdminClient();
-  let query = admin
-    .from('profiles')
-    .select(
-      'id, name, email, provider, role, referral_code, referred_by_user_id, purchased_millitokens, promo_millitokens, total_purchased_millitokens, total_used_millitokens, last_active_at, created_at'
-    )
-    .order('created_at', { ascending: false })
-    .limit(200);
-
   const trimmed = searchQuery.trim();
-  if (trimmed) {
-    const safePattern = `%${trimmed.replace(/[%_]/g, '')}%`;
-    query = query.or(`email.ilike.${safePattern},name.ilike.${safePattern},referral_code.ilike.${safePattern}`);
-  }
+  const safePattern = trimmed ? `%${trimmed.replace(/[%_]/g, '')}%` : null;
 
-  const [{ data: users }, { data: referrals }] = await Promise.all([
-    query,
+  const buildQuery = (includeDurationColumn: boolean) => {
+    const cols = includeDurationColumn
+      ? 'id, name, email, provider, role, referral_code, referred_by_user_id, purchased_millitokens, promo_millitokens, total_purchased_millitokens, total_used_millitokens, max_video_duration_sec, last_active_at, created_at'
+      : 'id, name, email, provider, role, referral_code, referred_by_user_id, purchased_millitokens, promo_millitokens, total_purchased_millitokens, total_used_millitokens, last_active_at, created_at';
+    let q = admin
+      .from('profiles')
+      .select(cols)
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (safePattern) {
+      q = q.or(`email.ilike.${safePattern},name.ilike.${safePattern},referral_code.ilike.${safePattern}`);
+    }
+    return q;
+  };
+
+  let [usersRes, { data: referrals }] = await Promise.all([
+    buildQuery(true),
     admin.from('referrals').select('referrer_user_id'),
   ]);
+
+  if (usersRes.error) {
+    // Graceful fallback if SQL migration adding max_video_duration_sec hasn't been applied yet
+    usersRes = await buildQuery(false);
+  }
+
+  const users = ((usersRes.data || []) as unknown) as Array<Record<string, unknown>>;
 
   const refCounts = new Map<string, number>();
   for (const r of referrals || []) {
@@ -824,7 +842,7 @@ export async function listAdminUsers(searchQuery = ''): Promise<AdminUserSummary
     refCounts.set(k, (refCounts.get(k) || 0) + 1);
   }
 
-  return (users || []).map((u) => ({
+  return users.map((u) => ({
     id: String(u.id),
     name: String(u.name || ''),
     email: String(u.email || ''),
@@ -837,6 +855,9 @@ export async function listAdminUsers(searchQuery = ''): Promise<AdminUserSummary
       Number(u.purchased_millitokens || 0) + Number(u.promo_millitokens || 0),
     totalPurchasedMillitokens: Number(u.total_purchased_millitokens || 0),
     totalUsedMillitokens: Number(u.total_used_millitokens || 0),
+    maxVideoDurationSec: sanitizeVideoDurationLimitSec(
+      u.max_video_duration_sec ?? DEFAULT_MAX_VIDEO_DURATION_SEC
+    ),
     lastActiveAt: u.last_active_at ? String(u.last_active_at) : null,
     createdAt: String(u.created_at),
   }));
@@ -876,12 +897,81 @@ export async function getAdminUserDetail(targetUserId: string) {
         Number(profile.purchased_millitokens || 0) + Number(profile.promo_millitokens || 0),
       totalPurchasedMillitokens: Number(profile.total_purchased_millitokens || 0),
       totalUsedMillitokens: Number(profile.total_used_millitokens || 0),
+      maxVideoDurationSec: sanitizeVideoDurationLimitSec(
+        profile.max_video_duration_sec ?? DEFAULT_MAX_VIDEO_DURATION_SEC
+      ),
       lastActiveAt: profile.last_active_at ? String(profile.last_active_at) : null,
       createdAt: String(profile.created_at),
     } satisfies AdminUserSummary,
     ledger,
     referredBy: referrerInfo || null,
     referredCount: (referredList || []).length,
+  };
+}
+
+export async function adminUpdateUserDurationLimit(params: {
+  adminId?: string | null;
+  adminEmail: string;
+  targetUserId: string;
+  maxVideoDurationSec: number;
+  reason?: string;
+}): Promise<{ ok: boolean; maxVideoDurationSec: number; previousLimitSec: number }> {
+  const admin = getSupabaseAdminClient();
+  const nextLimit = sanitizeVideoDurationLimitSec(params.maxVideoDurationSec);
+
+  const { data: existing, error: readErr } = await admin
+    .from('profiles')
+    .select('id, email, max_video_duration_sec')
+    .eq('id', params.targetUserId)
+    .maybeSingle();
+
+  if (readErr) {
+    if (readErr.message?.toLowerCase().includes('max_video_duration_sec')) {
+      throw new Error(
+        'Database migration pending: please run the 20261216_user_video_duration_limits.sql migration in Supabase first.'
+      );
+    }
+    throw new Error(readErr.message || 'Unable to load user profile.');
+  }
+  if (!existing) {
+    throw new Error('User account not found.');
+  }
+
+  const prevLimit = sanitizeVideoDurationLimitSec(
+    (existing as { max_video_duration_sec?: number | null }).max_video_duration_sec ??
+      DEFAULT_MAX_VIDEO_DURATION_SEC
+  );
+
+  const { error: updateErr } = await admin
+    .from('profiles')
+    .update({
+      max_video_duration_sec: nextLimit,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', params.targetUserId);
+
+  if (updateErr) {
+    throw new Error(updateErr.message || 'Unable to update user video duration limit.');
+  }
+
+  const customReason = (params.reason || '').trim();
+  const auditReason = customReason
+    ? `${customReason} (${formatDurationLimitLabel(prevLimit)} -> ${formatDurationLimitLabel(nextLimit)})`
+    : `Updated video duration limit from ${formatDurationLimitLabel(prevLimit)} to ${formatDurationLimitLabel(nextLimit)}`;
+
+  await admin.from('admin_audit_logs').insert({
+    admin_user_id: params.adminId ?? null,
+    admin_email: normalizeEmail(params.adminEmail) || 'admin',
+    target_user_id: params.targetUserId,
+    action_type: 'user_duration_limit_updated',
+    amount_millitokens: null,
+    reason: auditReason.slice(0, 240),
+  });
+
+  return {
+    ok: true,
+    maxVideoDurationSec: nextLimit,
+    previousLimitSec: prevLimit,
   };
 }
 

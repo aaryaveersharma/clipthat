@@ -27,7 +27,7 @@ const SUPPORT_STEPS = [
     number: 3,
     title: 'Permanent Cloud Library & Instant Downloads',
     description:
-      'Once your Shorts finish rendering, individual MP4 files and the combined ZIP bundle are stored permanently in Your Videos so you can preview or download anytime.',
+      'Once your Shorts finish rendering, all individual MP4 files are stored permanently in Your Videos so you can preview or download anytime.',
     actionLabel: 'Open Your Videos',
     actionHref: '/your-videos',
   },

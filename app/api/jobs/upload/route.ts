@@ -14,7 +14,6 @@ import {
   launchFargateTask,
   liveJobs,
   makeEcsClient,
-  MAX_VIDEO_DURATION_SEC,
   MIN_FREE_BYTES,
   normalizeRequestedShorts,
   stopFargateTaskSafely,
@@ -32,9 +31,11 @@ import {
   refundTokensForJob,
 } from '@/src/lib/supabase-store';
 import {
+  formatDurationLimitLabel,
   formatTokenCount,
   getPostReadyRetentionSeconds,
   sanitizeSubtitleSettings,
+  sanitizeVideoDurationLimitSec,
   shortsToMillitokens,
 } from '@/src/shared/clipthat-config';
 import type { SubtitleCustomization } from '@/src/shared/types';
@@ -119,11 +120,14 @@ export async function POST(request: Request) {
         ? Number(rawClientDuration.trim())
         : null;
 
+    const userMaxDurationSec = sanitizeVideoDurationLimitSec(authUser.maxVideoDurationSec);
+
     const metaValidation = validateUploadMetadata({
       fileName: uploaded.name || '',
       mimeType: uploaded.type || '',
       sizeBytes: uploaded.size,
       clientDurationSec: parsedClientDuration,
+      maxDurationSec: userMaxDurationSec,
     });
     if (!metaValidation.ok) {
       return NextResponse.json(
@@ -190,9 +194,11 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      if (probe.durationSec > MAX_VIDEO_DURATION_SEC) {
+      if (probe.durationSec > userMaxDurationSec) {
         return NextResponse.json(
-          { detail: 'Please upload a video 30 minutes or shorter.' },
+          {
+            detail: `Please upload a video ${formatDurationLimitLabel(userMaxDurationSec)} or shorter.`,
+          },
           { status: 400 }
         );
       }
@@ -219,6 +225,7 @@ export async function POST(request: Request) {
       requestedShorts,
       inputMode: 'upload',
       durationSec: probe.durationSec ?? parsedClientDuration,
+      maxVideoDurationSec: userMaxDurationSec,
       cfg,
     });
     if (costPlan.exceedsCeiling) {
@@ -264,6 +271,7 @@ export async function POST(request: Request) {
       jobToken,
       inputMode: 'upload',
       requestedShorts,
+      maxVideoDurationSec: userMaxDurationSec,
       subtitleSettings,
     });
     launchedTaskArn = taskArn;
@@ -277,6 +285,7 @@ export async function POST(request: Request) {
       taskArn,
       publicIp: null,
       inputMode: 'upload',
+      maxVideoDurationSec: userMaxDurationSec,
       uploadFilename: uploaded.name || 'Uploaded Video',
       tokensChargedMillitokens: requiredMillitokens,
       requestedShorts,

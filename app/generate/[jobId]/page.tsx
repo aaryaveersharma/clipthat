@@ -13,7 +13,6 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  FileArchive,
   Film,
   Focus,
   Loader2,
@@ -25,7 +24,6 @@ import {
 } from 'lucide-react';
 import {
   buildUniqueShortFilename,
-  buildUniqueZipFilename,
   formatTokenCount,
   GENERATION_STAGE_ORDER,
   mapPipelineStageToStepIndex,
@@ -201,7 +199,7 @@ export default function GenerateJobPage() {
               exit={{ opacity: 0 }}
               className="space-y-7"
             >
-              {/* Permanent Cloud Storage & ZIP download bar */}
+              {/* Permanent Cloud Storage bar */}
               <div className="rounded-[4px] border border-emerald-200 bg-white p-5 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-[0_16px_46px_rgba(16,32,68,0.1)]">
                 <div className="space-y-1.5">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700">
@@ -212,33 +210,12 @@ export default function GenerateJobPage() {
                     {generatedCount} Vertical {generatedCount === 1 ? 'Short' : 'Shorts'} Ready
                   </h2>
                   <p className="text-xs text-[#141A12]/68 max-w-xl">
-                    All MP4s and the combined ZIP bundle are stored safely in your account library and can be downloaded anytime.
+                    All generated vertical MP4 Shorts are stored safely in your account library and can be downloaded individually anytime.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3 shrink-0">
-                  <AnimatedDownloadButton
-                    url={
-                      job.zip_download_url ||
-                      `/api/jobs/${encodeURIComponent(jobId)}/download/zip`
-                    }
-                    fallbackProxyUrl={
-                      job.zip_proxy_url ||
-                      `/api/jobs/${encodeURIComponent(jobId)}/download/zip`
-                    }
-                    filename={
-                      job.zip_filename ||
-                      buildUniqueZipFilename({
-                        generationId: jobId,
-                        sourceTitle: job.source_title,
-                      })
-                    }
-                    label="Download All Shorts (.zip)"
-                    confirmedLabel="Downloading ZIP"
-                    icon={<FileArchive className="w-4 h-4" />}
-                    className="btn-clipthat-black text-sm"
-                  />
-                  <Link href="/your-videos" className="btn-clipthat-secondary text-sm">
+                  <Link href="/your-videos" className="btn-clipthat-black text-sm">
                     Your Videos
                   </Link>
                   <Link href="/dashboard" className="btn-clipthat-secondary text-sm">

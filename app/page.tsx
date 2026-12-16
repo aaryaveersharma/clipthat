@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { savePendingUrl, useAuth } from '@/src/components/AuthProvider';
 import { WhyChooseUsWheel } from '@/src/components/WhyChooseUsWheel';
-import { LandingReferSection } from '@/src/components/LandingReferSection';
+import { BrandCollageSection } from '@/src/components/BrandCollageSection';
 import { RevealFooter } from '@/src/components/RevealFooter';
 import { BrandLogo } from '@/src/components/BrandLogo';
 import { useNavbarScrollVisibility } from '@/src/hooks/useNavbarScrollVisibility';
@@ -557,7 +557,7 @@ export default function ClipThatHomePage() {
           </section>
 
           <WhyChooseUsWheel />
-          <LandingReferSection />
+          <BrandCollageSection />
         </main>
       </div>
 

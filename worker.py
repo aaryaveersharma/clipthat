@@ -67,13 +67,54 @@ NOVA_LITE_INPUT_PER_1K_USD = 0.00006
 NOVA_LITE_OUTPUT_PER_1K_USD = 0.00024
 EGRESS_PER_GB_USD = 0.098
 
-MAX_VIDEO_DURATION_SEC = 1800  # 30 minutes hard gatekeeper
+def _parse_max_duration_sec() -> int:
+    raw = os.environ.get("MAX_VIDEO_DURATION_SEC", "1800").strip()
+    try:
+        val = int(float(raw))
+    except ValueError:
+        return 1800
+    if val in (1800, 3600, 7200, 10800):
+        return val
+    return max(1800, min(10800, val))
+
+
+def _format_duration_limit_label(limit_sec: int) -> str:
+    if limit_sec >= 10800:
+        return "3 hours"
+    if limit_sec >= 7200:
+        return "2 hours"
+    if limit_sec >= 3600:
+        return "60 minutes"
+    return "30 minutes"
+
+
+MAX_VIDEO_DURATION_SEC = _parse_max_duration_sec()
+MAX_VIDEO_DURATION_LABEL = _format_duration_limit_label(MAX_VIDEO_DURATION_SEC)
 SHORT_SINGLE_PASS_LIMIT_SEC = 120.0
-HARD_DISCOVERY_BUDGET_SEC = 22.0
-MAX_DISCOVERY_SAFETY_SEC = 32.0
-MAX_ACTIVE_PROCESSING_SEC = 480.0  # Hard 8-minute runtime guard prevents runaway tasks
+HARD_DISCOVERY_BUDGET_SEC = (
+    50.0 if MAX_VIDEO_DURATION_SEC >= 10800 else
+    42.0 if MAX_VIDEO_DURATION_SEC >= 7200 else
+    32.0 if MAX_VIDEO_DURATION_SEC >= 3600 else
+    24.0
+)
+MAX_DISCOVERY_SAFETY_SEC = HARD_DISCOVERY_BUDGET_SEC + 14.0
+MAX_ACTIVE_PROCESSING_SEC = (
+    1380.0 if MAX_VIDEO_DURATION_SEC >= 10800 else
+    1080.0 if MAX_VIDEO_DURATION_SEC >= 7200 else
+    780.0 if MAX_VIDEO_DURATION_SEC >= 3600 else
+    480.0
+)
+YT_DLP_TIMEOUT_SEC = (
+    960 if MAX_VIDEO_DURATION_SEC >= 10800 else
+    720 if MAX_VIDEO_DURATION_SEC >= 7200 else
+    480 if MAX_VIDEO_DURATION_SEC >= 3600 else
+    300
+)
 MAX_BEDROCK_CALLS_PER_JOB = 2
 MIN_SPEECH_WORDS = 30
+TARGET_SHORT_DURATION_SEC = 60.0
+MIN_SHORT_DURATION_SEC = 50.0
+MAX_SHORT_DURATION_SEC = 63.0
 
 try:
     POST_READY_RETENTION_SECONDS = max(
@@ -141,8 +182,14 @@ def _parse_positive_float(name: str, default_val: float) -> float:
         return default_val
 
 
+_default_min_ceiling = (
+    0.085 if MAX_VIDEO_DURATION_SEC >= 10800 else
+    0.065 if MAX_VIDEO_DURATION_SEC >= 7200 else
+    0.045 if MAX_VIDEO_DURATION_SEC >= 3600 else
+    0.025
+)
 MAX_COST_PER_SHORT_USD = _parse_positive_float("MAX_COST_PER_SHORT_USD", 0.012)
-MIN_JOB_COST_CEILING_USD = _parse_positive_float("MIN_JOB_COST_CEILING_USD", 0.025)
+MIN_JOB_COST_CEILING_USD = _parse_positive_float("MIN_JOB_COST_CEILING_USD", _default_min_ceiling)
 BASE_JOB_CEILING_USD = round(max(MIN_JOB_COST_CEILING_USD, REQUESTED_SHORTS * MAX_COST_PER_SHORT_USD), 6)
 
 # Optional strict test override: can ONLY lower ceiling below BASE_JOB_CEILING_USD (never raise spend)
@@ -677,7 +724,7 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
         if cookies_file and os.path.exists(cookies_file):
             cmd.extend(["--cookies", cookies_file])
         cmd.append(canonical_url)
-        return _run_tracked_subprocess(cmd, timeout=300, text=True)
+        return _run_tracked_subprocess(cmd, timeout=YT_DLP_TIMEOUT_SEC, text=True)
 
     def _has_valid_video(path: str) -> bool:
         if not os.path.exists(path) or os.path.getsize(path) < 10240:
@@ -691,7 +738,7 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
     combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
 
     if not os.path.exists(output_mp4) and "does not pass filter" in combined_out.lower():
-        raise ValueError("Please upload a video 30 minutes or shorter.")
+        raise ValueError(f"Please upload a video {MAX_VIDEO_DURATION_LABEL} or shorter.")
 
     if not _has_valid_video(output_mp4):
         cost_tracker.check_limits("yt_dlp_retry")
@@ -699,7 +746,7 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
         dl_proc = _run_yt_dlp("youtube:player_client=android,tv,web_safari")
         combined_out = f"{dl_proc.stdout or ''}\n{dl_proc.stderr or ''}"
         if not os.path.exists(output_mp4) and "does not pass filter" in combined_out.lower():
-            raise ValueError("Please upload a video 30 minutes or shorter.")
+            raise ValueError(f"Please upload a video {MAX_VIDEO_DURATION_LABEL} or shorter.")
 
     if not _has_valid_video(output_mp4):
         err = (dl_proc.stderr or dl_proc.stdout or "yt-dlp download failed").strip()
@@ -707,7 +754,7 @@ def _fetch_youtube_video(canonical_url: str, cookies_file: Optional[str]) -> tup
 
     actual_duration = _probe_duration_ffprobe(output_mp4)
     if actual_duration > MAX_VIDEO_DURATION_SEC:
-        raise ValueError("Please upload a video 30 minutes or shorter.")
+        raise ValueError(f"Please upload a video {MAX_VIDEO_DURATION_LABEL} or shorter.")
     _update_state(duration_sec=actual_duration)
     return output_mp4, actual_duration
 
@@ -912,16 +959,18 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> tuple[L
     cost_tracker.record_whisper(is_discovery=True)
     _update_state(stage="transcribing", message="Scanning video highlights (0%)...")
 
-    # Sample up to 3 distributed 65s windows across long videos so discovery takes ~10-18s total
-    if total_duration <= 210.0:
-        windows = [(0.0, min(total_duration, 210.0))]
+    # Sample distributed 80s windows across the full video timeline so every candidate supports a clean ~60s sentence-aligned clip
+    if total_duration <= 240.0:
+        windows = [(0.0, min(total_duration, 240.0))]
     else:
-        win_len = 65.0
-        windows = [
-            (0.0, win_len),
-            (max(0.0, total_duration * 0.38), win_len),
-            (max(0.0, min(total_duration - win_len, total_duration * 0.72)), win_len),
-        ]
+        win_len = 80.0
+        sample_count = min(6, max(4, REQUESTED_SHORTS + 1))
+        usable_span = max(0.0, total_duration - win_len)
+        if usable_span <= 10.0:
+            windows = [(0.0, total_duration)]
+        else:
+            step = usable_span / max(1, sample_count - 1)
+            windows = [(round(i * step, 2), win_len) for i in range(sample_count)]
 
     slice_paths: List[tuple[float, str]] = []
     def _extract_slice(idx_and_win: tuple[int, tuple[float, float]]) -> tuple[float, str]:
@@ -1071,23 +1120,249 @@ def _transcribe_selected_clips(
     return words_by_clip
 
 
-def _group_words_for_prompt(words: List[Dict[str, Any]]) -> str:
-    # Compact transcript blocks (up to 260 lines) keep Bedrock input token spend under ~$0.0002
-    lines: List[str] = []
-    bucket: List[str] = []
-    bucket_start = 0.0
-    bucket_end = 0.0
-    for w in words:
+_WEAK_OPENERS = {
+    "and", "but", "so", "or", "because", "which", "then", "also", "though", "yet", "while", "until"
+}
+_HOOK_CUES = (
+    "why ", "how ", "what if", "here's", "here is", "the secret", "the truth", "nobody",
+    "never ", "always ", "stop ", "imagine ", "believe", "mistake", "actually", "listen",
+    "watch ", "wait ", "question", "reason", "biggest", "most people", "think about",
+)
+
+
+def _build_utterances(words: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Group word timestamps into natural spoken sentences/clauses using punctuation and pauses."""
+    if not words:
+        return []
+    ordered = sorted(words, key=lambda item: (float(item.get("start", 0.0)), float(item.get("end", 0.0))))
+    utterances: List[Dict[str, Any]] = []
+    bucket: List[Dict[str, Any]] = []
+
+    def _flush() -> None:
+        nonlocal bucket
         if not bucket:
-            bucket_start = w["start"]
-        bucket.append(w["word"])
-        bucket_end = w["end"]
-        if len(bucket) >= 14 or (bucket_end - bucket_start) >= 7.0:
+            return
+        text = " ".join(str(w.get("word", "")).strip() for w in bucket if str(w.get("word", "")).strip())
+        if text:
+            last_token = str(bucket[-1].get("word", "")).strip()
+            ends_sentence = bool(re.search(r'[.?!।]["\')\]]*$', last_token))
+            ends_question = "?" in last_token
+            low_text = text.lower()
+            first_alpha = re.sub(r'^[^a-zA-Z]+', '', text.split()[0]).lower() if text.split() else ""
+            starts_continuation = first_alpha in _WEAK_OPENERS or (
+                bool(text) and text[0].islower()
+            )
+            hook_score = 0.0
+            if "?" in text:
+                hook_score += 2.2
+            if "!" in text:
+                hook_score += 1.4
+            if any(ch.isdigit() for ch in text):
+                hook_score += 1.0
+            for cue in _HOOK_CUES:
+                if cue in low_text:
+                    hook_score += 1.2
+            if starts_continuation:
+                hook_score -= 1.8
+            utterances.append(
+                {
+                    "start": float(bucket[0]["start"]),
+                    "end": float(bucket[-1]["end"]),
+                    "text": text,
+                    "word_count": len(bucket),
+                    "ends_sentence": ends_sentence,
+                    "ends_question": ends_question,
+                    "starts_continuation": starts_continuation,
+                    "hook_score": hook_score,
+                }
+            )
+        bucket = []
+
+    for w in ordered:
+        tok = str(w.get("word", "")).strip()
+        if not tok:
+            continue
+        if bucket:
+            gap = float(w["start"]) - float(bucket[-1]["end"])
+            prev_tok = str(bucket[-1].get("word", "")).strip()
+            prev_ends_sentence = bool(re.search(r'[.?!।]["\')\]]*$', prev_tok))
+            span = float(w["end"]) - float(bucket[0]["start"])
+            if prev_ends_sentence or gap >= 0.45 or len(bucket) >= 18 or span >= 8.5:
+                _flush()
+        bucket.append(w)
+    _flush()
+    return utterances
+
+
+def _group_words_for_prompt(words: List[Dict[str, Any]]) -> str:
+    # Group into natural sentence blocks and evenly cover full timeline (up to 3h) within ~280 prompt lines
+    utterances = _build_utterances(words)
+    if utterances:
+        lines = [f"[{u['start']:.1f}s-{u['end']:.1f}s] {u['text']}" for u in utterances]
+    else:
+        lines = []
+        bucket: List[str] = []
+        bucket_start = 0.0
+        bucket_end = 0.0
+        for w in words:
+            if not bucket:
+                bucket_start = float(w["start"])
+            bucket.append(str(w["word"]))
+            bucket_end = float(w["end"])
+            if len(bucket) >= 14 or (bucket_end - bucket_start) >= 7.0:
+                lines.append(f"[{bucket_start:.1f}s-{bucket_end:.1f}s] {' '.join(bucket)}")
+                bucket = []
+        if bucket:
             lines.append(f"[{bucket_start:.1f}s-{bucket_end:.1f}s] {' '.join(bucket)}")
-            bucket = []
-    if bucket:
-        lines.append(f"[{bucket_start:.1f}s-{bucket_end:.1f}s] {' '.join(bucket)}")
-    return "\n".join(lines[:260])
+
+    max_lines = 280
+    if len(lines) <= max_lines:
+        return "\n".join(lines)
+    indices = [round(i * (len(lines) - 1) / (max_lines - 1)) for i in range(max_lines)]
+    dedup_lines = [lines[idx] for idx in dict.fromkeys(indices)]
+    return "\n".join(dedup_lines)
+
+
+def _snap_hook_boundaries(
+    words: List[Dict[str, Any]],
+    utterances: List[Dict[str, Any]],
+    raw_start: float,
+    raw_end: float,
+    total_duration: float,
+    blocked_ranges: Optional[List[Tuple[float, float]]] = None,
+) -> Tuple[float, float, str, str]:
+    """
+    Snap clip boundaries to natural hook/sentence openings and complete sentence endings,
+    targeting ~60 seconds without cutting mid-thought or padding dead silence.
+    """
+    blocked = blocked_ranges or []
+
+    def _overlaps_blocked(s: float, e: float) -> bool:
+        return any(not (e <= bs + 2.0 or s >= be - 2.0) for bs, be in blocked)
+
+    if total_duration <= 64.0:
+        if not utterances:
+            return 0.0, round(total_duration, 2), "Full highlight clip", "Top Highlight Short"
+        first_u = utterances[0]
+        last_u = utterances[-1]
+        s = max(0.0, first_u["start"] - 0.18) if first_u["start"] <= 6.0 else 0.0
+        e = min(total_duration, last_u["end"] + 0.35)
+        if e - s < 8.0:
+            s = 0.0
+            e = total_duration
+        hook_txt = " ".join(u["text"] for u in utterances[:2]).strip()[:160]
+        title_txt = " ".join(hook_txt.split()[:7]).strip()
+        return round(s, 2), round(e, 2), hook_txt, (title_txt[:60] + "..." if len(title_txt) > 60 else title_txt)
+
+    if not utterances:
+        s = max(0.0, min(raw_start, max(0.0, total_duration - TARGET_SHORT_DURATION_SEC)))
+        e = min(total_duration, s + TARGET_SHORT_DURATION_SEC)
+        return round(s, 2), round(e, 2), "High-retention spoken highlight", "Viral Highlight"
+
+    max_possible_start = max(0.0, total_duration - MIN_SHORT_DURATION_SEC)
+    desired_start = max(0.0, min(raw_start, max_possible_start))
+    if raw_end - raw_start > 5.0 and desired_start + MIN_SHORT_DURATION_SEC > total_duration:
+        desired_start = max(0.0, total_duration - TARGET_SHORT_DURATION_SEC)
+
+    # Search nearby utterances for the strongest clean sentence/hook opening
+    start_candidates: List[Tuple[float, int]] = []
+    for idx, u in enumerate(utterances):
+        if u["start"] > max_possible_start + 2.0:
+            break
+        dist = abs(u["start"] - desired_start)
+        if dist <= 12.0:
+            prev_clean = (
+                idx == 0
+                or utterances[idx - 1]["ends_sentence"]
+                or (u["start"] - utterances[idx - 1]["end"] >= 0.42)
+            )
+            score = u["hook_score"] - dist * 0.25
+            if prev_clean:
+                score += 4.5
+            else:
+                score -= 3.5
+            if u["starts_continuation"]:
+                score -= 2.5
+            # Reward candidates where the clip window won't overlap existing selections
+            cand_s = max(0.0, u["start"] - 0.18)
+            if not _overlaps_blocked(cand_s, min(total_duration, cand_s + TARGET_SHORT_DURATION_SEC)):
+                score += 2.0
+            start_candidates.append((score, idx))
+
+    if start_candidates:
+        start_candidates.sort(key=lambda x: -x[0])
+        chosen_start_idx = start_candidates[0][1]
+    else:
+        chosen_start_idx = min(
+            range(len(utterances)),
+            key=lambda i: abs(utterances[i]["start"] - desired_start),
+        )
+
+    snapped_start = max(0.0, utterances[chosen_start_idx]["start"] - 0.18)
+
+    # Ensure there is no >2.5s silent gap right inside the clip past 42s; trim cleanly before dead silence
+    effective_ceiling = min(total_duration, snapped_start + MAX_SHORT_DURATION_SEC)
+    last_spoken_before_silence: Optional[Dict[str, Any]] = None
+    in_clip_utts: List[Dict[str, Any]] = []
+    for idx in range(chosen_start_idx, len(utterances)):
+        u = utterances[idx]
+        if u["start"] > effective_ceiling + 1.0:
+            break
+        if in_clip_utts:
+            gap = u["start"] - in_clip_utts[-1]["end"]
+            if gap > 2.4 and (in_clip_utts[-1]["end"] - snapped_start) >= 42.0:
+                last_spoken_before_silence = in_clip_utts[-1]
+                break
+        in_clip_utts.append(u)
+
+    if last_spoken_before_silence is not None:
+        snapped_end = min(total_duration, last_spoken_before_silence["end"] + 0.28)
+    else:
+        # Target 60.0s by selecting the nearest complete sentence ending in [50s, 63s]
+        ideal_end = min(total_duration, snapped_start + TARGET_SHORT_DURATION_SEC)
+        end_candidates: List[Tuple[float, Dict[str, Any]]] = []
+        for u in in_clip_utts:
+            dur_at_u = u["end"] - snapped_start
+            if 48.0 <= dur_at_u <= MAX_SHORT_DURATION_SEC:
+                proximity = -abs((snapped_start + TARGET_SHORT_DURATION_SEC) - u["end"])
+                sentence_bonus = 5.0 if u["ends_sentence"] else 0.0
+                ideal_window_bonus = 2.0 if 55.0 <= dur_at_u <= 61.5 else 0.0
+                end_candidates.append((sentence_bonus + ideal_window_bonus + proximity * 0.45, u))
+
+        if end_candidates:
+            end_candidates.sort(key=lambda x: -x[0])
+            best_end_u = end_candidates[0][1]
+            snapped_end = min(total_duration, best_end_u["end"] + 0.26)
+        else:
+            # Check if transcript only covered a sampled window ending before +50s while the full video continues.
+            # If the transcript has speech right up to the end of its sampled window, extend cleanly to ~60s
+            # (second-pass Whisper on the selected clip will transcribe those remaining seconds accurately).
+            latest_utt_end = in_clip_utts[-1]["end"] if in_clip_utts else snapped_start
+            has_later_transcript = any(u["start"] > latest_utt_end + 0.5 for u in utterances)
+            if not has_later_transcript and (latest_utt_end - snapped_start) >= 35.0 and snapped_start + TARGET_SHORT_DURATION_SEC <= total_duration:
+                snapped_end = min(total_duration, snapped_start + TARGET_SHORT_DURATION_SEC)
+            elif in_clip_utts and (in_clip_utts[-1]["end"] - snapped_start) >= 25.0:
+                snapped_end = min(total_duration, in_clip_utts[-1]["end"] + 0.28)
+            else:
+                snapped_end = min(total_duration, ideal_end)
+
+    # Do not extend if remaining source duration genuinely ends earlier
+    if snapped_end <= snapped_start + 10.0:
+        snapped_end = min(total_duration, snapped_start + min(TARGET_SHORT_DURATION_SEC, total_duration - snapped_start))
+
+    clip_utts = [
+        u for u in utterances
+        if u["end"] >= snapped_start and u["start"] <= snapped_end
+    ]
+    hook_txt = " ".join(u["text"] for u in clip_utts[:2]).strip()[:160] or utterances[chosen_start_idx]["text"][:160]
+    title_words = hook_txt.split()[:7]
+    title_txt = " ".join(title_words).strip()
+    title_final = (
+        (title_txt[:60] + "...")
+        if len(title_txt) > 60
+        else (title_txt or "Viral Highlight")
+    )
+    return round(snapped_start, 2), round(snapped_end, 2), hook_txt, title_final
 
 
 def _converse_nova_lite(prompt: str) -> tuple[str, int, int, str]:
@@ -1112,7 +1387,7 @@ def _converse_nova_lite(prompt: str) -> tuple[str, int, int, str]:
             resp = bedrock.converse(
                 modelId=model_id,
                 messages=[{"role": "user", "content": [{"text": prompt}]}],
-                inferenceConfig={"maxTokens": 900, "temperature": 0.2},
+                inferenceConfig={"maxTokens": 1100, "temperature": 0.2},
             )
             text_parts = [
                 block.get("text", "")
@@ -1140,93 +1415,95 @@ def _converse_nova_lite(prompt: str) -> tuple[str, int, int, str]:
 
 
 def _local_fallback_hooks(
-    words: List[Dict[str, Any]], total_duration: float, max_clips: int
+    words: List[Dict[str, Any]],
+    total_duration: float,
+    max_clips: int,
+    blocked_ranges: Optional[List[Tuple[float, float]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Free deterministic hook selector scoring high-density speech windows across the timeline."""
-    if total_duration < 30.0:
-        end_t = min(59.0, max(1.0, total_duration))
-        snippet = " ".join(w["word"] for w in words[:16])[:120] or "Full highlight clip"
+    """Deterministic hook selector targeting ~60s sentence-aligned clips across the timeline."""
+    utterances = _build_utterances(words)
+    if total_duration <= 64.0:
+        s, e, hook_txt, title_txt = _snap_hook_boundaries(
+            words, utterances, 0.0, total_duration, total_duration, blocked_ranges
+        )
         return [
             {
                 "index": 1,
                 "filename": "short_1.mp4",
-                "title": "Top Highlight Short",
-                "hook": snippet,
-                "start_sec": 0.0,
-                "end_sec": round(end_t, 2),
-                "duration_sec": round(end_t, 2),
+                "title": title_txt or "Top Highlight Short",
+                "hook": hook_txt,
+                "start_sec": s,
+                "end_sec": e,
+                "duration_sec": round(max(1.0, e - s), 2),
             }
         ]
 
-    target_len = 42.0
-    possible_clips = max(1, int(total_duration // 32.0))
+    possible_clips = max(1, int((total_duration + 6.0) // MIN_SHORT_DURATION_SEC))
     clip_count = min(max_clips, possible_clips)
 
-    # Candidate sliding windows every 12 seconds, scored by word count + punchy punctuation
-    candidates: List[tuple[float, float, float]] = []
+    # Score candidate 60s windows aligned to clean utterance openings
+    candidates: List[Tuple[float, float, float]] = []
+    if utterances:
+        last_step_t = -999.0
+        for idx, u in enumerate(utterances):
+            ws = max(0.0, u["start"] - 0.18)
+            if ws + MIN_SHORT_DURATION_SEC > total_duration:
+                break
+            if ws - last_step_t < 8.0 and idx > 0 and not utterances[idx - 1]["ends_sentence"]:
+                continue
+            last_step_t = ws
+            we = min(total_duration, ws + TARGET_SHORT_DURATION_SEC)
+            seg_utts = [x for x in utterances if x["start"] >= ws and x["end"] <= we + 2.0]
+            word_cnt = sum(x["word_count"] for x in seg_utts)
+            if word_cnt < 12:
+                continue
+            prev_clean = (
+                idx == 0
+                or utterances[idx - 1]["ends_sentence"]
+                or (u["start"] - utterances[idx - 1]["end"] >= 0.42)
+            )
+            open_bonus = 12.0 if prev_clean else -4.0
+            hook_bonus = u["hook_score"] * 4.0 + sum(x["hook_score"] for x in seg_utts[:3]) * 1.5
+            score = word_cnt + open_bonus + hook_bonus
+            candidates.append((score, ws, we))
+
+    # Add evenly distributed fallback grid positions in case transcript was sparse
+    step = max(20.0, (total_duration - TARGET_SHORT_DURATION_SEC) / max(1, clip_count * 2))
     pos = 0.0
-    while pos + 30.0 <= total_duration + 0.5:
-        w_start = max(0.0, pos)
-        w_end = min(total_duration, w_start + target_len)
-        if w_end - w_start < 30.0:
-            w_start = max(0.0, w_end - 30.0)
-        seg_words = [w for w in words if w["start"] >= w_start and w["end"] <= w_end]
+    while pos + MIN_SHORT_DURATION_SEC <= total_duration + 0.5:
+        ws = max(0.0, pos)
+        we = min(total_duration, ws + TARGET_SHORT_DURATION_SEC)
+        seg_words = [w for w in words if w["start"] >= ws and w["end"] <= we]
         if seg_words:
-            punct_bonus = sum(
-                2.5 for w in seg_words if any(ch in w["word"] for ch in ("?", "!", "%"))
-            )
-            score = len(seg_words) + punct_bonus
-            candidates.append((score, w_start, w_end))
-        pos += 14.0
+            punct_bonus = sum(2.5 for w in seg_words if any(ch in w["word"] for ch in ("?", "!", "%")))
+            candidates.append((len(seg_words) + punct_bonus, ws, we))
+        pos += step
 
-    selected_windows: List[tuple[float, float]] = []
+    blocked = list(blocked_ranges or [])
+    chosen: List[Tuple[float, float, str, str]] = []
     for _, ws, we in sorted(candidates, key=lambda x: -x[0]):
-        if all((we <= s + 2.0 or ws >= e - 2.0) for s, e in selected_windows):
-            selected_windows.append((ws, we))
-            if len(selected_windows) >= clip_count:
-                break
-
-    # Backfill evenly if candidate windows overlapped on tight videos
-    if len(selected_windows) < clip_count:
-        step = total_duration / clip_count
-        for i in range(clip_count):
-            if len(selected_windows) >= clip_count:
-                break
-            ws = max(0.0, i * step)
-            we = min(total_duration, ws + target_len)
-            if we - ws < 30.0:
-                ws = max(0.0, we - 30.0)
-            if all((we <= s + 1.0 or ws >= e - 1.0) for s, e in selected_windows):
-                selected_windows.append((ws, we))
-
-    selected_windows.sort(key=lambda x: x[0])
-    hooks: List[Dict[str, Any]] = []
-    for i, (w_start, w_end) in enumerate(selected_windows[:clip_count]):
-        seg_words = [w for w in words if w["start"] >= w_start and w["end"] <= w_end]
-        if seg_words:
-            w_start = max(0.0, seg_words[0]["start"] - 0.15)
-            w_end = min(
-                total_duration,
-                max(w_start + 30.0, min(w_start + 58.0, seg_words[-1]["end"] + 0.2)),
-            )
-            if w_end - w_start < 30.0:
-                w_start = max(0.0, w_end - 30.0)
-        hook_text = " ".join(w["word"] for w in seg_words[:14]).strip() or f"Highlight moment #{i + 1}"
-        title_words = " ".join(w["word"] for w in seg_words[:6]).strip()
-        title = (
-            (title_words[:60] + "...")
-            if len(title_words) > 60
-            else (title_words or f"Viral Highlight #{i + 1}")
+        if len(chosen) >= clip_count:
+            break
+        s, e, hook_txt, title_txt = _snap_hook_boundaries(
+            words, utterances, ws, we, total_duration, blocked
         )
+        if any(not (e <= bs + 2.0 or s >= be - 2.0) for bs, be in blocked):
+            continue
+        blocked.append((s, e))
+        chosen.append((s, e, hook_txt, title_txt))
+
+    chosen.sort(key=lambda x: x[0])
+    hooks: List[Dict[str, Any]] = []
+    for i, (s, e, hook_txt, title_txt) in enumerate(chosen[:clip_count], start=1):
         hooks.append(
             {
-                "index": i + 1,
-                "filename": f"short_{i + 1}.mp4",
-                "title": title,
-                "hook": hook_text[:160],
-                "start_sec": round(w_start, 2),
-                "end_sec": round(w_end, 2),
-                "duration_sec": round(max(1.0, w_end - w_start), 2),
+                "index": i,
+                "filename": f"short_{i}.mp4",
+                "title": title_txt or f"Viral Highlight #{i}",
+                "hook": hook_txt[:160] or f"Highlight moment #{i}",
+                "start_sec": round(s, 2),
+                "end_sec": round(e, 2),
+                "duration_sec": round(max(1.0, e - s), 2),
             }
         )
     return hooks
@@ -1236,14 +1513,24 @@ def _select_viral_hooks(
     words: List[Dict[str, Any]], total_duration: float
 ) -> List[Dict[str, Any]]:
     cost_tracker.check_limits("before_hook_selection")
-    _update_state(stage="selecting_hooks", message="Selecting viral hooks via Bedrock Nova Lite...")
+    _update_state(stage="selecting_hooks", message="Selecting ~60s viral hooks via Bedrock Nova Lite...")
     transcript_text = _group_words_for_prompt(words)
+    utterances = _build_utterances(words)
+    possible_clips = 1 if total_duration <= 64.0 else min(
+        REQUESTED_SHORTS, max(1, int((total_duration + 6.0) // MIN_SHORT_DURATION_SEC))
+    )
+
     prompt = (
         f"You are an expert YouTube Shorts editor. Analyze this transcript "
-        f"(total duration: {total_duration:.1f}s) and select up to {REQUESTED_SHORTS} high-retention "
-        "non-overlapping viral Shorts hooks. Each clip MUST be strictly between 30 and 59 seconds long.\n\n"
-        f'Return ONLY valid JSON with a top-level key `hooks` containing up to {REQUESTED_SHORTS} objects:\n'
-        '{"hooks": [{"title": "string", "hook": "string", "start_sec": 0.0, "end_sec": 45.0}]}\n\n'
+        f"(total duration: {total_duration:.1f}s) and select up to {possible_clips} compelling, "
+        "non-overlapping viral Shorts segments.\n\n"
+        "STRICT RULES:\n"
+        "1. TARGET ~60 SECONDS PER CLIP: Each clip MUST target ~60 seconds (55–62s ideal when sufficient meaningful speech exists; never stop at 30–40s if the conversation/story continues).\n"
+        "2. NATURAL HOOK OPENING: Every clip MUST start cleanly at the start of a strong hook, question, bold claim, or new thought — NEVER mid-sentence or mid-clause.\n"
+        "3. COMPLETE ENDING: Every clip MUST end cleanly at the completion of a sentence, takeaway, or punchline — NEVER cut off mid-sentence or include dead silence.\n"
+        "4. NO OVERLAP OR PADDING: Never repeat footage or overlap timestamps across clips.\n\n"
+        f'Return ONLY valid JSON with a top-level key `hooks` containing up to {possible_clips} objects:\n'
+        '{"hooks": [{"title": "string", "hook": "string", "start_sec": 0.0, "end_sec": 60.0}]}\n\n'
         f"Transcript:\n{transcript_text}\n"
     )
 
@@ -1251,50 +1538,84 @@ def _select_viral_hooks(
         raw_reply, in_tokens, out_tokens, model_id = _converse_nova_lite(prompt)
     except (ClientError, RuntimeError) as exc:
         logger.warning("Bedrock Nova Lite unavailable (%s); selecting hooks locally ($0.00).", exc)
-        return _local_fallback_hooks(words, total_duration, REQUESTED_SHORTS)
+        return _local_fallback_hooks(words, total_duration, possible_clips)
 
     cleaned = re.sub(r"^```(?:json)?|```$", "", raw_reply.strip(), flags=re.MULTILINE).strip()
     s_idx = cleaned.find("{")
     e_idx = cleaned.rfind("}")
     if s_idx == -1 or e_idx == -1:
         logger.warning("Bedrock JSON parse failed; falling back to local hook selector.")
-        return _local_fallback_hooks(words, total_duration, REQUESTED_SHORTS)
-    parsed = json.loads(cleaned[s_idx : e_idx + 1])
+        return _local_fallback_hooks(words, total_duration, possible_clips)
+    try:
+        parsed = json.loads(cleaned[s_idx : e_idx + 1])
+    except Exception:
+        logger.warning("Bedrock returned malformed JSON; falling back to local hook selector.")
+        return _local_fallback_hooks(words, total_duration, possible_clips)
     raw_hooks = parsed.get("hooks", [])
     if not isinstance(raw_hooks, list) or not raw_hooks:
         logger.warning("Bedrock returned zero hooks; falling back to local hook selector.")
-        return _local_fallback_hooks(words, total_duration, REQUESTED_SHORTS)
+        return _local_fallback_hooks(words, total_duration, possible_clips)
 
     validated: List[Dict[str, Any]] = []
-    for idx, item in enumerate(raw_hooks[:REQUESTED_SHORTS], start=1):
-        start = max(0.0, float(item.get("start_sec", 0.0)))
-        end = min(total_duration, float(item.get("end_sec", start + 45.0)))
-
-        if total_duration >= 30.0:
-            if end - start > 59.0:
-                end = start + 59.0
-            if end - start < 30.0:
-                end = min(total_duration, start + 35.0)
-                if end - start < 30.0:
-                    start = max(0.0, end - 30.0)
-            if end - start > 59.0:
-                end = start + 59.0
-        else:
-            start = 0.0
-            end = min(59.0, total_duration)
-
+    blocked: List[Tuple[float, float]] = []
+    for item in raw_hooks[:possible_clips]:
+        try:
+            raw_s = max(0.0, float(item.get("start_sec", 0.0)))
+            raw_e = min(total_duration, float(item.get("end_sec", raw_s + TARGET_SHORT_DURATION_SEC)))
+        except (TypeError, ValueError):
+            continue
+        s, e, fallback_hook, fallback_title = _snap_hook_boundaries(
+            words, utterances, raw_s, raw_e, total_duration, blocked
+        )
+        if any(not (e <= bs + 2.0 or s >= be - 2.0) for bs, be in blocked):
+            continue
+        blocked.append((s, e))
+        title_str = str(item.get("title") or "").strip()[:72] or fallback_title
+        hook_str = str(item.get("hook") or "").strip()[:160] or fallback_hook
         validated.append(
+            {
+                "title": title_str,
+                "hook": hook_str,
+                "start_sec": s,
+                "end_sec": e,
+                "duration_sec": round(max(1.0, e - s), 2),
+            }
+        )
+
+    if len(validated) < possible_clips and total_duration > 64.0:
+        needed = possible_clips - len(validated)
+        supplements = _local_fallback_hooks(words, total_duration, needed, blocked_ranges=blocked)
+        for sup in supplements:
+            if len(validated) >= possible_clips:
+                break
+            validated.append(
+                {
+                    "title": sup["title"],
+                    "hook": sup["hook"],
+                    "start_sec": sup["start_sec"],
+                    "end_sec": sup["end_sec"],
+                    "duration_sec": sup["duration_sec"],
+                }
+            )
+
+    if not validated:
+        return _local_fallback_hooks(words, total_duration, possible_clips)
+
+    validated.sort(key=lambda h: h["start_sec"])
+    final_hooks: List[Dict[str, Any]] = []
+    for idx, item in enumerate(validated[:possible_clips], start=1):
+        final_hooks.append(
             {
                 "index": idx,
                 "filename": f"short_{idx}.mp4",
-                "title": str(item.get("title", f"Short #{idx}"))[:72],
-                "hook": str(item.get("hook", "High-retention moment"))[:160],
-                "start_sec": round(start, 2),
-                "end_sec": round(end, 2),
-                "duration_sec": round(max(1.0, end - start), 2),
+                "title": item["title"],
+                "hook": item["hook"],
+                "start_sec": item["start_sec"],
+                "end_sec": item["end_sec"],
+                "duration_sec": item["duration_sec"],
             }
         )
-    return validated
+    return final_hooks
 
 
 def _ass_ts(seconds: float) -> str:
@@ -1371,8 +1692,9 @@ def _write_ass_subtitles(
         if chunk:
             gap = w["start"] - chunk[-1]["end"]
             chunk_span = w["end"] - chunk[0]["start"]
-            # Split cleanly before long natural pauses or once phrase hits 4 words / 2.6s
-            if gap > 0.38 or len(chunk) >= 4 or chunk_span >= 2.6:
+            prev_ends_sentence = bool(re.search(r'[.?!।]["\')\]]*$', str(chunk[-1]["word"]).strip()))
+            # Split cleanly at sentence endings, natural pauses, or once phrase hits 4 words / 2.6s
+            if prev_ends_sentence or gap > 0.38 or len(chunk) >= 4 or chunk_span >= 2.6:
                 rel_s = max(0.0, chunk[0]["start"] - start_sec)
                 rel_e = min(clip_duration, max(rel_s + 0.5, chunk[-1]["end"] - start_sec))
                 caption_txt = " ".join(x["word"] for x in chunk).replace("{", "(").replace("}", ")")
@@ -1859,13 +2181,13 @@ def _run_pipeline() -> None:
             vtt_future = vtt_pool.submit(_try_fetch_vtt, canonical_yt_url, cookies_file)
             source_path, duration = _fetch_youtube_video(canonical_yt_url, cookies_file)
         else:
-            upload_ready_event.wait(timeout=300)
+            upload_ready_event.wait(timeout=max(300, YT_DLP_TIMEOUT_SEC))
             source_path = os.path.join(JOB_DIR, "input.mp4")
             if not os.path.exists(source_path):
                 raise RuntimeError("Uploaded video file did not arrive.")
             duration = _probe_duration_ffprobe(source_path)
             if duration > MAX_VIDEO_DURATION_SEC:
-                raise ValueError("Please upload a video 30 minutes or shorter.")
+                raise ValueError(f"Please upload a video {MAX_VIDEO_DURATION_LABEL} or shorter.")
             _update_state(duration_sec=duration)
 
         cost_tracker.check_limits("after_download")

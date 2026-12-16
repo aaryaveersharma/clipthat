@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
+  DEFAULT_MAX_VIDEO_DURATION_SEC,
   formatTokenCount,
   sanitizeSubtitleSettings,
+  sanitizeVideoDurationLimitSec,
   shortsToMillitokens,
 } from '@/src/shared/clipthat-config';
 import {
@@ -126,10 +128,15 @@ export async function POST(request: Request) {
         ? body.simulate_over_budget_stage.trim().slice(0, 40)
         : null;
 
+    const userMaxDurationSec = sanitizeVideoDurationLimitSec(
+      user?.maxVideoDurationSec ?? DEFAULT_MAX_VIDEO_DURATION_SEC
+    );
+
     // Pre-flight cost estimation BEFORE launching ECS Fargate
     const costPlan = estimateJobCost({
       requestedShorts,
       inputMode: 'youtube',
+      maxVideoDurationSec: userMaxDurationSec,
       cfg,
       ceilingOverrideUsd,
     });
@@ -192,6 +199,7 @@ export async function POST(request: Request) {
         inputMode: 'youtube',
         youtubeUrl: canonicalUrl,
         requestedShorts,
+        maxVideoDurationSec: userMaxDurationSec,
         subtitleSettings,
         costCeilingOverrideUsd: ceilingOverrideUsd,
         simulateOverBudgetStage: simulateStage,
@@ -218,6 +226,7 @@ export async function POST(request: Request) {
       taskArn,
       publicIp: null,
       inputMode: 'youtube',
+      maxVideoDurationSec: userMaxDurationSec,
       youtubeUrl: canonicalUrl,
       tokensChargedMillitokens: requiredMillitokens,
       requestedShorts,

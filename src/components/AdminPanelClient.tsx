@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   Check,
+  Clock,
   Coins,
   Gift,
   LayoutDashboard,
@@ -13,6 +14,7 @@ import {
   LogOut,
   Plus,
   ReceiptText,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -21,7 +23,12 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { formatTokenCount } from '@/src/shared/clipthat-config';
+import {
+  DEFAULT_MAX_VIDEO_DURATION_SEC,
+  formatDurationLimitLabel,
+  formatTokenCount,
+  VIDEO_DURATION_LIMIT_OPTIONS,
+} from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
 import type {
@@ -38,6 +45,7 @@ type AdminTab =
   | 'overview'
   | 'users'
   | 'tokens'
+  | 'duration_limits'
   | 'vouchers'
   | 'waitlist'
   | 'referrals'
@@ -111,6 +119,13 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
   const [tokenReason, setTokenReason] = useState('');
   const [tokenSubmitting, setTokenSubmitting] = useState(false);
   const [tokenFeedback, setTokenFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Per-User Video Duration Limit form
+  const [limitTargetId, setLimitTargetId] = useState('');
+  const [limitValueSec, setLimitValueSec] = useState<number>(DEFAULT_MAX_VIDEO_DURATION_SEC);
+  const [limitReason, setLimitReason] = useState('');
+  const [limitSubmitting, setLimitSubmitting] = useState(false);
+  const [limitFeedback, setLimitFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Vouchers
   const [vouchers, setVouchers] = useState<VoucherRecord[]>([]);
@@ -188,13 +203,16 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
   const loadUserDetail = useCallback(async (userId: string) => {
     setSelectedUserId(userId);
     setTokenTargetId(userId);
+    setLimitTargetId(userId);
     setDetailLoading(true);
     setTokenFeedback(null);
+    setLimitFeedback(null);
     try {
       const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json()) as SelectedUserDetail;
         setSelectedDetail(data);
+        setLimitValueSec(data.user.maxVideoDurationSec ?? DEFAULT_MAX_VIDEO_DURATION_SEC);
       }
     } finally {
       setDetailLoading(false);
@@ -259,7 +277,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
 
   useEffect(() => {
     if (gateState !== 'authorized') return;
-    if (tab === 'users' || tab === 'tokens') {
+    if (tab === 'users' || tab === 'tokens' || tab === 'duration_limits') {
       void loadUsers(userSearch);
     } else if (tab === 'vouchers') {
       void loadVouchers();
@@ -340,6 +358,60 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
     }
   };
 
+  const handleSaveDurationLimit = async (
+    targetUserId: string,
+    nextLimitSec: number,
+    customReason?: string
+  ) => {
+    if (!targetUserId || limitSubmitting) return;
+    setLimitSubmitting(true);
+    setLimitFeedback(null);
+
+    try {
+      const res = await fetch(
+        `/api/admin/users/${encodeURIComponent(targetUserId)}/duration-limit`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            maxVideoDurationSec: nextLimitSec,
+            reason: (customReason ?? limitReason).trim(),
+          }),
+        }
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        maxVideoDurationSec?: number;
+        detail?: string | SelectedUserDetail;
+      };
+
+      if (!res.ok) {
+        setLimitFeedback({
+          ok: false,
+          text: typeof data.detail === 'string' ? data.detail : 'Failed to update duration limit.',
+        });
+        return;
+      }
+
+      if (data.detail && typeof data.detail === 'object') {
+        setSelectedDetail(data.detail);
+      }
+      setLimitValueSec(data.maxVideoDurationSec ?? nextLimitSec);
+      setLimitReason('');
+      setLimitFeedback({
+        ok: true,
+        text: `Updated user maximum video duration limit to ${formatDurationLimitLabel(
+          data.maxVideoDurationSec ?? nextLimitSec
+        )}.`,
+      });
+      await Promise.all([loadUsers(userSearch), refreshUser()]);
+    } catch {
+      setLimitFeedback({ ok: false, text: 'Network error saving video duration limit.' });
+    } finally {
+      setLimitSubmitting(false);
+    }
+  };
+
   const handleCreateVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
     if (voucherCreating) return;
@@ -406,6 +478,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'users', label: 'Users', icon: Users },
     { id: 'tokens', label: 'Token Management', icon: Coins },
+    { id: 'duration_limits', label: 'Video Limits', icon: Clock },
     { id: 'vouchers', label: 'Vouchers', icon: Ticket },
     { id: 'waitlist', label: 'Clipper Hub Waitlist', icon: UserCheck },
     { id: 'referrals', label: 'Referral Activity', icon: Gift },
@@ -636,11 +709,17 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 rounded-xl border border-black/[0.07] bg-[#F7F9FC] p-3.5 text-xs">
+                        <div className="grid grid-cols-3 gap-2.5 rounded-xl border border-black/[0.07] bg-[#F7F9FC] p-3.5 text-xs">
                           <div>
                             <p className="text-[#141A12]/55">Current Balance</p>
-                            <p className="font-mono text-lg font-semibold tabular-nums text-[#141A12]">
+                            <p className="font-mono text-base font-semibold tabular-nums text-[#141A12]">
                               {formatTokenCount(selectedDetail.user.currentMillitokens)} tokens
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[#141A12]/55">Video Limit</p>
+                            <p className="font-mono text-sm font-semibold text-[#2B74E4]">
+                              {formatDurationLimitLabel(selectedDetail.user.maxVideoDurationSec)}
                             </p>
                           </div>
                           <div>
@@ -887,6 +966,269 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                     {tokenSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Commit Balance Update'}
                   </button>
                 </form>
+              </section>
+            )}
+
+            {/* USER VIDEO DURATION LIMITS TAB */}
+            {tab === 'duration_limits' && (
+              <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-6 rounded-[24px] border border-black/[0.08] bg-white p-6 sm:p-7 shadow-sm space-y-5">
+                  <div>
+                    <h2 className="font-display text-xl font-semibold text-[#141A12]">
+                      User Video Duration Limits
+                    </h2>
+                    <p className="mt-1 text-xs sm:text-sm text-[#141A12]/65">
+                      Global default limit stays 30 minutes for all accounts. Grant extended limits (60 min, 2 hours, or 3 hours) to specific users with strict server-side enforcement.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#141A12]/75 mb-1.5">
+                      Search Registered Accounts
+                    </label>
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-[#141A12]/45 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={userSearch}
+                        onChange={(e) => setUserSearch(e.target.value)}
+                        placeholder="Search by email, name, or referral code..."
+                        className="w-full h-10 rounded-xl border border-black/14 bg-[#F7F9FC] pl-9 pr-3 text-xs sm:text-sm text-[#141A12] focus:outline-none focus:border-[#2B74E4]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#141A12]/75 mb-1.5">
+                      Select User Account
+                    </label>
+                    <select
+                      value={limitTargetId}
+                      onChange={(e) => {
+                        const uid = e.target.value;
+                        setLimitTargetId(uid);
+                        setLimitFeedback(null);
+                        const matched = users.find((u) => u.id === uid);
+                        if (matched) {
+                          setLimitValueSec(
+                            matched.maxVideoDurationSec ?? DEFAULT_MAX_VIDEO_DURATION_SEC
+                          );
+                        }
+                      }}
+                      className="h-11 w-full rounded-xl border border-black/14 bg-white px-3.5 text-sm text-[#141A12]"
+                    >
+                      <option value="">Choose a user account...</option>
+                      {users.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.email} ({u.name}) — {formatDurationLimitLabel(u.maxVideoDurationSec)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {(() => {
+                    const activeUser = users.find((u) => u.id === limitTargetId);
+                    if (!activeUser) return null;
+                    const currentSec =
+                      activeUser.maxVideoDurationSec ?? DEFAULT_MAX_VIDEO_DURATION_SEC;
+                    return (
+                      <div className="rounded-2xl border border-black/[0.08] bg-[#F7F9FC] p-4 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#141A12] truncate">
+                            {activeUser.email}
+                          </p>
+                          <p className="text-[11px] text-[#141A12]/60">
+                            {activeUser.name} · Current max source duration
+                          </p>
+                        </div>
+                        <span
+                          className={`px-3 py-1 rounded-full text-xs font-mono font-semibold shrink-0 ${
+                            currentSec > DEFAULT_MAX_VIDEO_DURATION_SEC
+                              ? 'bg-[#E9F1FF] text-[#1D5BC4] border border-[#2B74E4]/25'
+                              : 'bg-white text-[#141A12] border border-black/12'
+                          }`}
+                        >
+                          {formatDurationLimitLabel(currentSec)}
+                        </span>
+                      </div>
+                    );
+                  })()}
+
+                  <div>
+                    <p className="text-xs font-medium text-[#141A12]/75 mb-2">
+                      Allowed Video Duration Limit
+                    </p>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {VIDEO_DURATION_LIMIT_OPTIONS.map((opt) => {
+                        const selected = limitValueSec === opt.seconds;
+                        return (
+                          <button
+                            key={opt.seconds}
+                            type="button"
+                            onClick={() => setLimitValueSec(opt.seconds)}
+                            className={`text-left rounded-xl border p-3 transition-colors cursor-pointer ${
+                              selected
+                                ? 'border-[#141A12] bg-[#141A12] text-white'
+                                : 'border-black/12 bg-[#F8FAFC] text-[#141A12] hover:border-black/30'
+                            }`}
+                          >
+                            <p className="text-sm font-semibold">{opt.label}</p>
+                            <p
+                              className={`text-[11px] mt-0.5 ${
+                                selected ? 'text-white/75' : 'text-[#141A12]/60'
+                              }`}
+                            >
+                              {opt.description}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#141A12]/75 mb-1.5">
+                      Audit Note (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={limitReason}
+                      onChange={(e) => setLimitReason(e.target.value)}
+                      placeholder="e.g. Approved podcast creator extended video cap"
+                      className="h-10 w-full rounded-xl border border-black/14 bg-[#F7F9FC] px-3.5 text-sm"
+                    />
+                  </div>
+
+                  {limitFeedback && (
+                    <div
+                      className={`rounded-xl border px-4 py-3 text-xs font-medium flex items-center gap-2 ${
+                        limitFeedback.ok
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : 'border-red-200 bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {limitFeedback.ok ? (
+                        <Check className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{limitFeedback.text}</span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={limitSubmitting || !limitTargetId}
+                      onClick={() =>
+                        void handleSaveDurationLimit(limitTargetId, limitValueSec)
+                      }
+                      className="btn-clipthat-black text-xs sm:text-sm"
+                    >
+                      {limitSubmitting ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        'Save Limit'
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={limitSubmitting || !limitTargetId}
+                      onClick={() => {
+                        setLimitValueSec(DEFAULT_MAX_VIDEO_DURATION_SEC);
+                        void handleSaveDurationLimit(
+                          limitTargetId,
+                          DEFAULT_MAX_VIDEO_DURATION_SEC,
+                          'Reset user limit to default 30 minutes'
+                        );
+                      }}
+                      className="btn-clipthat-secondary text-xs sm:text-sm inline-flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset to 30 min</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Accounts with Duration Summary */}
+                <div className="lg:col-span-6 rounded-[24px] border border-black/[0.08] bg-white p-6 shadow-sm space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-base font-semibold text-[#141A12]">
+                      Account Duration Limits
+                    </h3>
+                    <span className="text-[11px] font-mono text-[#141A12]/60">
+                      {users.filter((u) => u.maxVideoDurationSec > DEFAULT_MAX_VIDEO_DURATION_SEC).length} custom
+                    </span>
+                  </div>
+
+                  {usersLoading ? (
+                    <div className="py-10 flex items-center justify-center gap-2 text-xs text-[#141A12]/60">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Loading accounts...</span>
+                    </div>
+                  ) : users.length === 0 ? (
+                    <p className="py-8 text-center text-sm text-[#141A12]/60">
+                      No matching users found.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-black/[0.08] text-[#141A12]/55">
+                            <th className="py-2 pr-3 font-medium">User</th>
+                            <th className="py-2 px-3 font-medium">Current Limit</th>
+                            <th className="py-2 pl-3 font-medium text-right">Select</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-black/[0.06]">
+                          {users.map((u) => {
+                            const sec =
+                              u.maxVideoDurationSec ?? DEFAULT_MAX_VIDEO_DURATION_SEC;
+                            const isCustom = sec > DEFAULT_MAX_VIDEO_DURATION_SEC;
+                            return (
+                              <tr
+                                key={u.id}
+                                className={
+                                  limitTargetId === u.id ? 'bg-[#EEF4FF]' : 'hover:bg-[#F7F9FC]'
+                                }
+                              >
+                                <td className="py-2.5 pr-3">
+                                  <p className="font-semibold text-[#141A12]">{u.name}</p>
+                                  <p className="text-[11px] text-[#141A12]/60">{u.email}</p>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span
+                                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium ${
+                                      isCustom
+                                        ? 'bg-[#E9F1FF] text-[#1D5BC4]'
+                                        : 'bg-[#F3F5F8] text-[#141A12]/75'
+                                    }`}
+                                  >
+                                    {formatDurationLimitLabel(sec)}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 pl-3 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLimitTargetId(u.id);
+                                      setLimitValueSec(sec);
+                                      setLimitFeedback(null);
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg border border-black/14 hover:bg-white text-xs font-medium cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </section>
             )}
 

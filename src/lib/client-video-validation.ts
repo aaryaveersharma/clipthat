@@ -1,4 +1,9 @@
-export const MAX_DIRECT_UPLOAD_DURATION_SEC = 1800; // 30 minutes
+import {
+  DEFAULT_MAX_VIDEO_DURATION_SEC,
+  formatDurationLimitLabel,
+} from '@/src/shared/clipthat-config';
+
+export const MAX_DIRECT_UPLOAD_DURATION_SEC = DEFAULT_MAX_VIDEO_DURATION_SEC; // 30 minutes default
 export const MAX_DIRECT_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 
 const ALLOWED_VIDEO_EXTENSIONS = new Set([
@@ -56,14 +61,17 @@ export function formatVideoDuration(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-export function isLikelyVideoFile(file: File): { ok: true } | { ok: false; error: string } {
+export function isLikelyVideoFile(
+  file: File,
+  maxDurationSec = MAX_DIRECT_UPLOAD_DURATION_SEC
+): { ok: true } | { ok: false; error: string } {
   const mime = (file.type || '').trim().toLowerCase();
   const ext = getFileExt(file.name || '');
 
   if (mime.startsWith('image/') || REJECTED_NON_VIDEO_EXTENSIONS.has(ext)) {
     return {
       ok: false,
-      error: 'Images and non-video files are not allowed. Please select a video file (30 minutes or shorter).',
+      error: `Images and non-video files are not allowed. Please select a video file (${formatDurationLimitLabel(maxDurationSec)} or shorter).`,
     };
   }
 
@@ -95,8 +103,11 @@ export function isLikelyVideoFile(file: File): { ok: true } | { ok: false; error
   return { ok: true };
 }
 
-export async function validateSelectedVideoFile(file: File): Promise<ValidatedClientVideo> {
-  const basic = isLikelyVideoFile(file);
+export async function validateSelectedVideoFile(
+  file: File,
+  maxDurationSec = MAX_DIRECT_UPLOAD_DURATION_SEC
+): Promise<ValidatedClientVideo> {
+  const basic = isLikelyVideoFile(file, maxDurationSec);
   if (!basic.ok) {
     throw new Error(basic.error);
   }
@@ -153,9 +164,9 @@ export async function validateSelectedVideoFile(file: File): Promise<ValidatedCl
       }
     );
 
-    if (meta.durationSec > MAX_DIRECT_UPLOAD_DURATION_SEC) {
+    if (meta.durationSec > maxDurationSec) {
       throw new Error(
-        `Video duration (${formatVideoDuration(meta.durationSec)}) exceeds the 30-minute maximum limit.`
+        `Video duration (${formatVideoDuration(meta.durationSec)}) exceeds your ${formatDurationLimitLabel(maxDurationSec)} maximum limit.`
       );
     }
 

@@ -8,6 +8,7 @@ import {
   MIN_PURCHASE_INR,
   TOKENS_PER_BUNDLE,
 } from '@/src/shared/clipthat-config';
+import { convertInrToLocal, resolveCurrencyContext } from '@/src/lib/currency';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,6 +33,13 @@ export async function GET(request: Request) {
 
   const millitokens = inrToMillitokens(amount);
   const estimatedShorts = Math.floor(millitokens / MILLITOKENS_PER_SHORT);
+  const currencyCtx = await resolveCurrencyContext(request.headers);
+  const displayAmountLocal = convertInrToLocal(
+    amount,
+    currencyCtx.rateInrToLocal,
+    currencyCtx.decimals
+  );
+
   return NextResponse.json({
     valid: true,
     amountInr: amount,
@@ -42,5 +50,14 @@ export async function GET(request: Request) {
     razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
     rateInr: INR_PER_TEN_TOKENS,
     rateTokens: TOKENS_PER_BUNDLE,
+    currency: {
+      countryCode: currencyCtx.countryCode,
+      currencyCode: currencyCtx.currencyCode,
+      currencySymbol: currencyCtx.currencySymbol,
+      locale: currencyCtx.locale,
+      rateInrToLocal: currencyCtx.rateInrToLocal,
+      displayAmountLocal,
+      bundlePriceLocal: currencyCtx.bundlePriceLocal,
+    },
   });
 }

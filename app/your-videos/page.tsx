@@ -7,7 +7,6 @@ import {
   ArrowRight,
   Download,
   Film,
-  FolderArchive,
   Layers,
   Loader2,
   Play,
@@ -17,7 +16,7 @@ import {
 } from 'lucide-react';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
 import { AnimatedDownloadButton } from '@/src/components/DownloadToastProvider';
-import { buildUniqueShortFilename, buildUniqueZipFilename } from '@/src/shared/clipthat-config';
+import { buildUniqueShortFilename } from '@/src/shared/clipthat-config';
 import type { UserGenerationItem, GenerationFileItem } from '@/app/api/videos/history/route';
 
 type TimeFilter = 'all' | 'today' | 'week' | 'month';
@@ -383,26 +382,6 @@ export default function YourVideosPage() {
                         <Play className="w-3.5 h-3.5 fill-current" />
                         <span>View Shorts</span>
                       </button>
-
-                      {gen.zipDownloadUrl && gen.files.length > 0 && (
-                        <AnimatedDownloadButton
-                          url={gen.zipDownloadUrl}
-                          fallbackProxyUrl={
-                            gen.zipProxyUrl ||
-                            `/api/videos/${encodeURIComponent(gen.id)}/download?type=zip`
-                          }
-                          filename={
-                            gen.zipFileName ||
-                            buildUniqueZipFilename({
-                              generationId: gen.id,
-                            })
-                          }
-                          label="Download ZIP"
-                          confirmedLabel="Downloading"
-                          icon={<FolderArchive className="w-3.5 h-3.5" />}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/[0.06] hover:bg-black/[0.1] text-[#141A12] text-xs font-medium"
-                        />
-                      )}
                     </div>
                   )}
                 </div>
@@ -526,24 +505,25 @@ export default function YourVideosPage() {
                 </div>
               </div>
 
-              {/* 3. Sticky Footer ZIP Action */}
-              {activeModalGen.zipDownloadUrl && activeModalGen.files.length > 0 && (
+              {/* 3. Sticky Footer Download Action (downloads only the currently selected Short) */}
+              {activePreviewFile && (
                 <div className="pt-4 mt-2 border-t border-white/10 shrink-0">
                   <AnimatedDownloadButton
-                    url={activeModalGen.zipDownloadUrl}
+                    key={`footer_dl_${activeModalGen.id}_${activePreviewFile.id}`}
+                    url={activePreviewFile.downloadUrl}
                     fallbackProxyUrl={
-                      activeModalGen.zipProxyUrl ||
-                      `/api/videos/${encodeURIComponent(activeModalGen.id)}/download?type=zip`
+                      activePreviewFile.proxyDownloadUrl || activePreviewFile.downloadUrl
                     }
                     filename={
-                      activeModalGen.zipFileName ||
-                      buildUniqueZipFilename({
+                      activePreviewFile.fileName ||
+                      buildUniqueShortFilename({
                         generationId: activeModalGen.id,
+                        clipIndex: activePreviewFile.clipIndex || 1,
                       })
                     }
-                    label="Download All Shorts (ZIP)"
-                    confirmedLabel="Downloading ZIP"
-                    icon={<FolderArchive className="w-4 h-4" />}
+                    label={`Download Short #${activePreviewFile.clipIndex || 1}`}
+                    confirmedLabel="Downloading"
+                    icon={<Download className="w-4 h-4" />}
                     className="btn-clipthat-blue w-full inline-flex items-center justify-center gap-2 text-sm py-2.5"
                   />
                 </div>
