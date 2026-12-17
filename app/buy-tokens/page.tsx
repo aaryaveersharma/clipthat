@@ -355,11 +355,9 @@ export default function BuyTokensPage() {
                 </div>
 
                 <div className="sm:text-right border-t sm:border-t-0 pt-3 sm:pt-0 border-black/[0.08]">
-                  <p className="text-xs font-mono uppercase tracking-wider text-[#141A12]/60 tabular-nums">
-                    {formattedTokens} TOKENS
-                  </p>
-                  <p className="mt-1 font-display text-2xl font-semibold text-[#2B74E4] tabular-nums uppercase">
-                    GENERATES {shortsCapacity} {shortsCapacity === 1 ? 'SHORT' : 'SHORTS'}
+                  <p className="text-xs text-[#141A12]/60">Generates</p>
+                  <p className="mt-1 font-display text-2xl font-semibold text-[#2B74E4] tabular-nums">
+                    {shortsCapacity} {shortsCapacity === 1 ? 'Short' : 'Shorts'}
                   </p>
                   <p className="text-[11px] text-[#141A12]/55">0.2 tokens per Short</p>
                 </div>
