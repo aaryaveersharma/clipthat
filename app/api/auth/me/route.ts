@@ -7,6 +7,10 @@ import {
   updateUserPreferences,
 } from '@/src/lib/supabase-store';
 import { isSupabaseServerConfigured } from '@/src/lib/supabase/config';
+import {
+  applySupabaseCookiesToResponse,
+  type PendingSupabaseCookie,
+} from '@/src/lib/supabase/server';
 import type { SubtitleCustomization } from '@/src/shared/types';
 
 export const dynamic = 'force-dynamic';
@@ -36,10 +40,11 @@ export async function GET() {
     );
   }
 
+  const pendingCookies: PendingSupabaseCookie[] = [];
   try {
-    const user = await getAuthenticatedUserProfile();
+    const user = await getAuthenticatedUserProfile({ cookieCollector: pendingCookies });
     if (!user) {
-      return NextResponse.json(
+      const res = NextResponse.json(
         {
           authenticated: false,
           user: null,
@@ -49,9 +54,11 @@ export async function GET() {
         },
         { status: 200 }
       );
+      applySupabaseCookiesToResponse(res, pendingCookies);
+      return res;
     }
     const ledger = await listUserLedger(user.id, 30);
-    return NextResponse.json({
+    const res = NextResponse.json({
       authenticated: true,
       user,
       ledger,
@@ -59,8 +66,10 @@ export async function GET() {
       supabaseConfigured: true,
       googleOAuthConfigured,
     });
+    applySupabaseCookiesToResponse(res, pendingCookies);
+    return res;
   } catch {
-    return NextResponse.json(
+    const res = NextResponse.json(
       {
         authenticated: false,
         user: null,
@@ -70,6 +79,8 @@ export async function GET() {
       },
       { status: 200 }
     );
+    applySupabaseCookiesToResponse(res, pendingCookies);
+    return res;
   }
 }
 
@@ -83,9 +94,12 @@ export async function PATCH(request: Request) {
       { status: 503 }
     );
   }
-  const user = await getAuthenticatedUserProfile();
+  const pendingCookies: PendingSupabaseCookie[] = [];
+  const user = await getAuthenticatedUserProfile({ cookieCollector: pendingCookies });
   if (!user) {
-    return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    const unauthRes = NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    applySupabaseCookiesToResponse(unauthRes, pendingCookies);
+    return unauthRes;
   }
   try {
     const body = (await request.json()) as {
@@ -94,9 +108,13 @@ export async function PATCH(request: Request) {
       subtitleSettings?: Partial<SubtitleCustomization>;
     };
     const updated = await updateUserPreferences(user.id, body);
-    return NextResponse.json({ user: updated });
+    const res = NextResponse.json({ user: updated });
+    applySupabaseCookiesToResponse(res, pendingCookies);
+    return res;
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to update preferences.';
-    return NextResponse.json({ detail: msg }, { status: 400 });
+    const errRes = NextResponse.json({ detail: msg }, { status: 400 });
+    applySupabaseCookiesToResponse(errRes, pendingCookies);
+    return errRes;
   }
 }

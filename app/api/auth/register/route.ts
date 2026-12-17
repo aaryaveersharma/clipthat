@@ -8,7 +8,11 @@ import {
 } from '@/src/lib/supabase-store';
 import { isSupabaseServerConfigured } from '@/src/lib/supabase/config';
 import { getSupabaseAdminClient } from '@/src/lib/supabase/admin';
-import { createSupabaseServerClient } from '@/src/lib/supabase/server';
+import {
+  applySupabaseCookiesToResponse,
+  createSupabaseServerClient,
+  type PendingSupabaseCookie,
+} from '@/src/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,7 +59,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const supabase = await createSupabaseServerClient({ persistent: true });
+    const pendingCookies: PendingSupabaseCookie[] = [];
+    const supabase = await createSupabaseServerClient({
+      persistent: true,
+      cookieCollector: pendingCookies,
+    });
     if (!supabase) {
       return NextResponse.json({ detail: 'Supabase client unavailable.' }, { status: 503 });
     }
@@ -100,7 +108,7 @@ export async function POST(request: Request) {
     }
 
     if (!data.session) {
-      return NextResponse.json(
+      const res = NextResponse.json(
         {
           requiresEmailVerification: true,
           detail:
@@ -108,10 +116,14 @@ export async function POST(request: Request) {
         },
         { status: 201 }
       );
+      applySupabaseCookiesToResponse(res, pendingCookies);
+      return res;
     }
 
-    const userProfile = await getAuthenticatedUserProfile();
-    return NextResponse.json({ user: userProfile }, { status: 201 });
+    const userProfile = await getAuthenticatedUserProfile({ cookieCollector: pendingCookies });
+    const res = NextResponse.json({ user: userProfile }, { status: 201 });
+    applySupabaseCookiesToResponse(res, pendingCookies);
+    return res;
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to register account.';
     return NextResponse.json({ detail: msg }, { status: 400 });

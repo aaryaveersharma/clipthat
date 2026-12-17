@@ -1,6 +1,7 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { getSupabaseBrowserClient } from '@/src/lib/supabase/client';
 import type { PublicUserProfile, SubtitleCustomization, TokenLedgerEntry } from '@/src/shared/types';
 
 export const PENDING_URL_STORAGE_KEY = 'clipthat_pending_youtube_url_v1';
@@ -96,51 +97,98 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [supabaseConfigured, setSupabaseConfigured] = useState(true);
   const [googleOAuthConfigured, setGoogleOAuthConfigured] = useState(false);
+  const initialLoadSettledRef = useRef(false);
 
   const refreshUser = useCallback(async (): Promise<PublicUserProfile | null> => {
-    try {
-      const res = await fetch('/api/auth/me', { cache: 'no-store' });
-      if (!res.ok) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetch('/api/auth/me', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (!res.ok) {
+          if (attempt === 0 && res.status >= 500) {
+            await new Promise((r) => setTimeout(r, 200));
+            continue;
+          }
+          setUser(null);
+          setLedger([]);
+          setAdminSession(null);
+          initialLoadSettledRef.current = true;
+          setLoading(false);
+          return null;
+        }
+        const data = (await res.json()) as {
+          authenticated: boolean;
+          user: PublicUserProfile | null;
+          ledger?: TokenLedgerEntry[];
+          adminSession?: AdminSessionStatus | null;
+          supabaseConfigured?: boolean;
+          googleOAuthConfigured?: boolean;
+        };
+        setSupabaseConfigured(data.supabaseConfigured !== false);
+        setGoogleOAuthConfigured(Boolean(data.googleOAuthConfigured));
+        setAdminSession(data.adminSession?.authenticated ? data.adminSession : null);
+        if (data.authenticated && data.user) {
+          setUser(data.user);
+          setLedger(Array.isArray(data.ledger) ? data.ledger : []);
+          initialLoadSettledRef.current = true;
+          setLoading(false);
+          return data.user;
+        }
         setUser(null);
         setLedger([]);
+        initialLoadSettledRef.current = true;
+        setLoading(false);
+        return null;
+      } catch {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        setUser(null);
         setAdminSession(null);
+        initialLoadSettledRef.current = true;
+        setLoading(false);
         return null;
       }
-      const data = (await res.json()) as {
-        authenticated: boolean;
-        user: PublicUserProfile | null;
-        ledger?: TokenLedgerEntry[];
-        adminSession?: AdminSessionStatus | null;
-        supabaseConfigured?: boolean;
-        googleOAuthConfigured?: boolean;
-      };
-      setSupabaseConfigured(data.supabaseConfigured !== false);
-      setGoogleOAuthConfigured(Boolean(data.googleOAuthConfigured));
-      setAdminSession(data.adminSession?.authenticated ? data.adminSession : null);
-      if (data.authenticated && data.user) {
-        setUser(data.user);
-        setLedger(Array.isArray(data.ledger) ? data.ledger : []);
-        return data.user;
-      }
-      setUser(null);
-      setLedger([]);
-      return null;
-    } catch {
-      setUser(null);
-      setAdminSession(null);
-      return null;
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
+    return null;
   }, []);
 
   useEffect(() => {
     void refreshUser();
+
+    const browserClient = getSupabaseBrowserClient();
+    if (!browserClient) return;
+
+    const {
+      data: { subscription },
+    } = browserClient.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        setUser(null);
+        setLedger([]);
+      } else if (
+        (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') &&
+        initialLoadSettledRef.current
+      ) {
+        void refreshUser();
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
   }, [refreshUser]);
 
   const logout = useCallback(async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      await getSupabaseBrowserClient()?.auth.signOut().catch(() => {});
     } finally {
       setUser(null);
       setLedger([]);

@@ -107,6 +107,12 @@ function DashboardContent() {
   const lastAutoScrolledVideoRef = useRef<string | null>(null);
   const hydratedPrefsRef = useRef(false);
   const consumedPendingUploadRef = useRef(false);
+  const isAuthenticated = Boolean(user);
+  const shouldAutoScrollCustomization = Boolean(
+    user && !user.hasConfiguredPreferences && !user.hasPreviousGeneration
+  );
+  const shouldAutoScrollCustomizationRef = useRef(false);
+  shouldAutoScrollCustomizationRef.current = shouldAutoScrollCustomization;
 
   // Restore preserved URL from query parameter or session storage
   useEffect(() => {
@@ -165,24 +171,28 @@ function DashboardContent() {
         setSelectedVideo(pendingUpload);
         setYoutubeUrl('');
         clearPendingUrl();
-        window.requestAnimationFrame(() => {
-          customizationRef.current?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'start',
+        if (!user.hasConfiguredPreferences && !user.hasPreviousGeneration) {
+          window.requestAnimationFrame(() => {
+            customizationRef.current?.scrollIntoView({
+              behavior: 'smooth',
+              block: 'start',
+            });
           });
-        });
+        }
       }
     }
   }, [loading, user, router, searchParams]);
 
-  // Debounced YouTube preview lookup + automatic smooth scroll to Customization heading
+  // Debounced YouTube preview lookup + intelligent auto-scroll ONLY for first-time users
   useEffect(() => {
     const trimmed = youtubeUrl.trim();
-    if (!trimmed) {
+    if (!isAuthenticated || !trimmed) {
       setPreviewData(null);
       setPreviewError(null);
       setPreviewLoading(false);
-      lastAutoScrolledVideoRef.current = null;
+      if (!trimmed) {
+        lastAutoScrolledVideoRef.current = null;
+      }
       return;
     }
 
@@ -212,7 +222,10 @@ function DashboardContent() {
         setPreviewData(data);
         setPreviewError(null);
 
-        if (lastAutoScrolledVideoRef.current !== data.videoId) {
+        if (
+          shouldAutoScrollCustomizationRef.current &&
+          lastAutoScrolledVideoRef.current !== data.videoId
+        ) {
           lastAutoScrolledVideoRef.current = data.videoId;
           window.requestAnimationFrame(() => {
             customizationRef.current?.scrollIntoView({
@@ -235,7 +248,7 @@ function DashboardContent() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [youtubeUrl]);
+  }, [youtubeUrl, isAuthenticated]);
 
   const handleUrlChange = (val: string) => {
     setErrorMsg(null);
@@ -286,12 +299,14 @@ function DashboardContent() {
       clearPendingUrl();
       setPreviewData(null);
       setPreviewError(null);
-      window.requestAnimationFrame(() => {
-        customizationRef.current?.scrollIntoView({
-          behavior: 'smooth',
-          block: 'start',
+      if (shouldAutoScrollCustomizationRef.current) {
+        window.requestAnimationFrame(() => {
+          customizationRef.current?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'start',
+          });
         });
-      });
+      }
     } catch (err) {
       const msg =
         err instanceof Error

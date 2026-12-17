@@ -212,8 +212,8 @@ export default function ClipThatHomePage() {
 
   return (
     <div className="relative bg-[#3378E6] overflow-x-clip">
-      {/* Main Website Content Layer — Scrolls smoothly above sticky Reveal Footer */}
-      <div className="sandy-canvas-base relative z-10 overflow-x-clip rounded-b-[28px] md:rounded-b-[44px]">
+      {/* Main Website Content Layer — Scrolls cleanly above sticky Reveal Footer */}
+      <div className="sandy-canvas-base relative z-10 overflow-x-clip">
         {/* Lightweight GPU-only Hero Drift + Pre-rendered Grain Tile */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden z-0">
           <div className="hero-ambient-layer absolute inset-x-0 top-0 h-[560px]" />
@@ -269,21 +269,21 @@ export default function ClipThatHomePage() {
               </div>
             </nav>
 
-            {/* Fixed-Overlay Backdrop + Overlay Dropdown Menu — Never pushes hero content downward */}
+            {/* Transparent outside-click layer + solid clean Dropdown Menu */}
             <AnimatePresence>
               {menuOpen && (
                 <>
                   <div
                     aria-hidden="true"
                     onClick={() => setMenuOpen(false)}
-                    className="fixed inset-0 z-30 bg-black/15"
+                    className="fixed inset-0 z-30 bg-transparent"
                   />
                   <motion.div
                     initial={{ opacity: 0, y: -10, scale: 0.98 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: -10, scale: 0.98 }}
                     transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                    className="absolute inset-x-0 top-full z-50 mt-2 rounded-2xl bg-[#141812]/96 backdrop-blur-lg border border-white/15 p-2 text-white shadow-[0_24px_60px_rgba(12,18,12,0.38)]"
+                    className="absolute inset-x-0 top-full z-50 mt-2 rounded-2xl bg-[#141812] border border-white/15 p-2 text-white"
                   >
                     <div className="flex flex-col gap-1">
                       <Link
@@ -291,7 +291,7 @@ export default function ClipThatHomePage() {
                         onClick={() => setMenuOpen(false)}
                         className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium bg-white text-black hover:bg-neutral-200 transition-colors flex items-center justify-between min-h-[44px]"
                       >
-                        <span>{user ? 'Open Dashboard' : 'Get Started / Sign In'}</span>
+                        <span>{user ? 'Dashboard' : 'Get Started / Sign In'}</span>
                         <ArrowUp className="w-4 h-4 rotate-45" />
                       </Link>
                       <button

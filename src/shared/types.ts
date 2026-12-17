@@ -121,6 +121,8 @@ export interface PublicUserProfile {
     registeredAt: string | null;
   };
   maxVideoDurationSec: number;
+  hasConfiguredPreferences: boolean;
+  hasPreviousGeneration: boolean;
   createdAt: string;
 }
 

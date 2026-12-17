@@ -15,7 +15,11 @@ import {
   normalizeEmail,
 } from '@/src/lib/supabase-store';
 import { isSupabaseServerConfigured } from '@/src/lib/supabase/config';
-import { createSupabaseServerClient } from '@/src/lib/supabase/server';
+import {
+  applySupabaseCookiesToResponse,
+  createSupabaseServerClient,
+  type PendingSupabaseCookie,
+} from '@/src/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -90,7 +94,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const supabase = await createSupabaseServerClient({ persistent: rememberMe });
+    const pendingCookies: PendingSupabaseCookie[] = [];
+    const supabase = await createSupabaseServerClient({
+      persistent: rememberMe,
+      cookieCollector: pendingCookies,
+    });
     if (!supabase) {
       return NextResponse.json({ detail: 'Supabase client unavailable.' }, { status: 503 });
     }
@@ -122,8 +130,12 @@ export async function POST(request: Request) {
 
     clearAdminRateLimit(request, 'step1');
     await ensureProfileForAuthUser(data.user);
-    const userProfile = await getAuthenticatedUserProfile();
-    return NextResponse.json({ user: userProfile }, { status: 200 });
+    const userProfile = await getAuthenticatedUserProfile({
+      cookieCollector: pendingCookies,
+    }).catch(() => null);
+    const res = NextResponse.json({ user: userProfile }, { status: 200 });
+    applySupabaseCookiesToResponse(res, pendingCookies);
+    return res;
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to sign in.';
     return NextResponse.json({ detail: msg }, { status: 401 });

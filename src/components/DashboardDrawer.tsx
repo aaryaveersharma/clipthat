@@ -2,7 +2,7 @@
 
 import React, { useEffect } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import {
   Clock,
   Coins,
@@ -29,7 +29,6 @@ interface DashboardDrawerProps {
 
 export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
   const pathname = usePathname();
-  const router = useRouter();
   const { user, adminSession, logout } = useAuth();
 
   useEffect(() => {
@@ -44,7 +43,7 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
   const handleSignOut = async () => {
     await logout();
     onClose();
-    router.push('/');
+    window.location.assign('/');
   };
 
   const primaryItems = [
@@ -76,7 +75,7 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
       <div className="flex flex-col min-h-0 overflow-y-auto">
         <div className="px-4 h-16 flex items-center justify-between border-b border-white/[0.06]">
           <Link
-            href="/"
+            href={user ? '/dashboard' : '/'}
             onClick={onClose}
             className="relative z-10 inline-flex items-center py-1 hover:opacity-90 transition-opacity"
           >

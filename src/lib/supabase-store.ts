@@ -12,7 +12,10 @@ import {
   sanitizeVideoDurationLimitSec,
 } from '@/src/shared/clipthat-config';
 import { getSupabaseAdminClient } from '@/src/lib/supabase/admin';
-import { createSupabaseServerClient } from '@/src/lib/supabase/server';
+import {
+  createSupabaseServerClient,
+  type PendingSupabaseCookie,
+} from '@/src/lib/supabase/server';
 import type {
   AdminAuditLogEntry,
   AdminOverviewStats,
@@ -73,6 +76,7 @@ interface ProfileRow {
   referred_by_user_id: string | null;
   default_shorts: number;
   subtitle_settings: Partial<SubtitleCustomization> | null;
+  preferences_configured?: boolean | null;
   max_video_duration_sec?: number | null;
   last_active_at: string | null;
   created_at: string;
@@ -181,13 +185,33 @@ export async function ensureProfileForAuthUser(authUser: User): Promise<ProfileR
   throw new Error(insertErr?.message || 'Unable to provision user profile.');
 }
 
+function hasNonDefaultCustomization(row: ProfileRow): boolean {
+  if (Number(row.default_shorts || 5) !== 5) {
+    return true;
+  }
+  const subs = sanitizeSubtitleSettings(row.subtitle_settings || DEFAULT_SUBTITLE_SETTINGS);
+  return (
+    subs.fontFamily !== DEFAULT_SUBTITLE_SETTINGS.fontFamily ||
+    subs.textColor !== DEFAULT_SUBTITLE_SETTINGS.textColor ||
+    subs.outlineColor !== DEFAULT_SUBTITLE_SETTINGS.outlineColor ||
+    subs.position !== DEFAULT_SUBTITLE_SETTINGS.position ||
+    subs.size !== DEFAULT_SUBTITLE_SETTINGS.size ||
+    subs.bgBox !== DEFAULT_SUBTITLE_SETTINGS.bgBox
+  );
+}
+
 function mapProfileToPublic(
   row: ProfileRow,
-  waitlist: WaitlistRow | null
+  waitlist: WaitlistRow | null,
+  generationCount = 0
 ): PublicUserProfile {
   const purchasedMilli = Number(row.purchased_millitokens || 0);
   const promoMilli = Number(row.promo_millitokens || 0);
   const totalMilli = purchasedMilli + promoMilli;
+  const hasConfiguredPreferences =
+    Boolean(row.preferences_configured) || hasNonDefaultCustomization(row);
+  const hasPreviousGeneration =
+    generationCount > 0 || Number(row.total_used_millitokens || 0) > 0;
   return {
     id: row.id,
     name: row.name,
@@ -220,12 +244,19 @@ function mapProfileToPublic(
     maxVideoDurationSec: sanitizeVideoDurationLimitSec(
       row.max_video_duration_sec ?? DEFAULT_MAX_VIDEO_DURATION_SEC
     ),
+    hasConfiguredPreferences,
+    hasPreviousGeneration,
     createdAt: row.created_at,
   };
 }
 
-export async function getAuthenticatedUserProfile(): Promise<PublicUserProfile | null> {
-  const supabase = await createSupabaseServerClient();
+export async function getAuthenticatedUserProfile(options?: {
+  cookieCollector?: PendingSupabaseCookie[];
+}): Promise<PublicUserProfile | null> {
+  const supabase = await createSupabaseServerClient({
+    persistent: true,
+    cookieCollector: options?.cookieCollector,
+  });
   if (!supabase) return null;
 
   const {
@@ -248,13 +279,23 @@ export async function getAuthenticatedUserProfile(): Promise<PublicUserProfile |
       .eq('id', profile.id);
   }
 
-  const { data: waitlist } = await admin
-    .from('clipper_hub_waitlist')
-    .select('*')
-    .or(`user_id.eq.${profile.id},email.eq.${normalizeEmail(profile.email)}`)
-    .maybeSingle();
+  const [{ data: waitlist }, { count: generationCount }] = await Promise.all([
+    admin
+      .from('clipper_hub_waitlist')
+      .select('*')
+      .or(`user_id.eq.${profile.id},email.eq.${normalizeEmail(profile.email)}`)
+      .maybeSingle(),
+    admin
+      .from('generation_jobs')
+      .select('job_id', { count: 'exact', head: true })
+      .eq('user_id', profile.id),
+  ]);
 
-  return mapProfileToPublic(profile, (waitlist as WaitlistRow | null) || null);
+  return mapProfileToPublic(
+    profile,
+    (waitlist as WaitlistRow | null) || null,
+    generationCount || 0
+  );
 }
 
 export async function requireVerifiedAdminUser(): Promise<PublicUserProfile> {
@@ -289,6 +330,9 @@ export async function updateUserPreferences(
     updated_at: new Date().toISOString(),
   };
 
+  const isCustomizingPreferences =
+    typeof params.defaultShorts === 'number' || Boolean(params.subtitleSettings);
+
   if (typeof params.name === 'string' && params.name.trim().length >= 2) {
     patch.name = params.name.trim().slice(0, 80);
   }
@@ -301,22 +345,54 @@ export async function updateUserPreferences(
       ...params.subtitleSettings,
     });
   }
+  if (isCustomizingPreferences) {
+    patch.preferences_configured = true;
+  }
 
-  const { data: updated, error: updErr } = await admin
+  let { data: updated, error: updErr } = await admin
     .from('profiles')
     .update(patch)
     .eq('id', userId)
     .select('*')
     .single();
+
+  // Graceful fallback if 20261217_user_customization_flag.sql migration has not been applied yet
+  if (updErr && updErr.message?.toLowerCase().includes('preferences_configured')) {
+    const fallbackPatch = { ...patch };
+    delete fallbackPatch.preferences_configured;
+    const retry = await admin
+      .from('profiles')
+      .update(fallbackPatch)
+      .eq('id', userId)
+      .select('*')
+      .single();
+    updated = retry.data;
+    updErr = retry.error;
+  }
+
   if (updErr || !updated) throw new Error(updErr?.message || 'Unable to update preferences.');
 
-  const { data: waitlist } = await admin
-    .from('clipper_hub_waitlist')
-    .select('*')
-    .or(`user_id.eq.${userId},email.eq.${normalizeEmail((updated as ProfileRow).email)}`)
-    .maybeSingle();
+  const [{ data: waitlist }, { count: generationCount }] = await Promise.all([
+    admin
+      .from('clipper_hub_waitlist')
+      .select('*')
+      .or(`user_id.eq.${userId},email.eq.${normalizeEmail((updated as ProfileRow).email)}`)
+      .maybeSingle(),
+    admin
+      .from('generation_jobs')
+      .select('job_id', { count: 'exact', head: true })
+      .eq('user_id', userId),
+  ]);
 
-  return mapProfileToPublic(updated as ProfileRow, (waitlist as WaitlistRow | null) || null);
+  const mapped = mapProfileToPublic(
+    updated as ProfileRow,
+    (waitlist as WaitlistRow | null) || null,
+    generationCount || 0
+  );
+  if (isCustomizingPreferences) {
+    mapped.hasConfiguredPreferences = true;
+  }
+  return mapped;
 }
 
 export async function listUserLedger(userId: string, limit = 50): Promise<TokenLedgerEntry[]> {
