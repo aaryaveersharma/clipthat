@@ -31,6 +31,7 @@ import {
 } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import { AdminCardsSkeleton, AdminRowsSkeleton } from '@/src/components/skeletons/PageSkeletons';
 import type {
   AdminAuditLogEntry,
   AdminOverviewStats,
@@ -520,10 +521,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
         </div>
 
         {gateState === 'checking' ? (
-          <section className="rounded-[24px] border border-black/[0.08] bg-white p-12 flex items-center justify-center gap-3 text-sm text-[#141A12]/70 shadow-sm">
-            <Loader2 className="w-5 h-5 animate-spin text-[#2B74E4]" />
-            <span>Verifying server-side administrator permissions...</span>
-          </section>
+          <AdminCardsSkeleton count={6} />
         ) : gateState === 'denied' || gateState === 'unconfigured' ? (
           <section className="rounded-[26px] border border-black/[0.08] bg-white p-8 sm:p-10 max-w-xl mx-auto text-center space-y-4 shadow-[0_18px_50px_rgba(16,32,68,0.1)]">
             <div className="mx-auto h-12 w-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center">
@@ -615,10 +613,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                   </div>
 
                   {usersLoading ? (
-                    <div className="py-10 flex items-center justify-center gap-2 text-xs text-[#141A12]/60">
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Loading accounts...</span>
-                    </div>
+                    <AdminRowsSkeleton count={5} />
                   ) : users.length === 0 ? (
                     <p className="py-8 text-center text-sm text-[#141A12]/60">
                       No matching users found.
@@ -703,10 +698,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                     </div>
 
                     {detailLoading || !selectedDetail ? (
-                      <div className="py-8 flex items-center justify-center gap-2 text-xs text-[#141A12]/60">
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Loading user ledger...</span>
-                      </div>
+                      <AdminRowsSkeleton count={4} />
                     ) : (
                       <>
                         <div className="grid grid-cols-3 gap-2.5 rounded-xl border border-black/[0.07] bg-[#F7F9FC] p-3.5 text-xs">
@@ -1163,10 +1155,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                   </div>
 
                   {usersLoading ? (
-                    <div className="py-10 flex items-center justify-center gap-2 text-xs text-[#141A12]/60">
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Loading accounts...</span>
-                    </div>
+                    <AdminRowsSkeleton count={5} />
                   ) : users.length === 0 ? (
                     <p className="py-8 text-center text-sm text-[#141A12]/60">
                       No matching users found.
@@ -1338,7 +1327,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                     All Created Vouchers
                   </h3>
                   {vouchersLoading ? (
-                    <p className="text-xs text-[#141A12]/60">Loading vouchers...</p>
+                    <AdminRowsSkeleton count={4} />
                   ) : vouchers.length === 0 ? (
                     <p className="text-xs text-[#141A12]/60">No vouchers created yet.</p>
                   ) : (
@@ -1466,9 +1455,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                 </div>
 
                 {waitlistLoading ? (
-                  <p className="py-8 text-center text-xs text-[#141A12]/60">
-                    Loading Clipper Hub waitlist...
-                  </p>
+                  <AdminRowsSkeleton count={4} />
                 ) : waitlistEntries.length === 0 ? (
                   <p className="py-8 text-center text-sm text-[#141A12]/60">
                     No waitlist registrations recorded yet.
@@ -1535,7 +1522,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                   Referral Activity
                 </h2>
                 {refTxLoading ? (
-                  <p className="py-8 text-center text-xs text-[#141A12]/60">Loading referrals...</p>
+                  <AdminRowsSkeleton count={4} />
                 ) : referrals.length === 0 ? (
                   <p className="py-8 text-center text-sm text-[#141A12]/60">
                     No referral relationships recorded yet.
@@ -1585,7 +1572,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                     Immutable Token Ledger
                   </h2>
                   {refTxLoading ? (
-                    <p className="py-6 text-xs text-[#141A12]/60">Loading transactions...</p>
+                    <AdminRowsSkeleton count={4} />
                   ) : transactionRows.length === 0 ? (
                     <p className="py-6 text-xs text-[#141A12]/60">No ledger transactions yet.</p>
                   ) : (

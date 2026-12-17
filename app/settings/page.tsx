@@ -19,6 +19,7 @@ import {
 import { useAuth } from '@/src/components/AuthProvider';
 import { UserAvatar } from '@/src/components/UserAvatar';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import { AccountSettingsSkeleton } from '@/src/components/skeletons/PageSkeletons';
 import type { SubtitleCustomization } from '@/src/shared/types';
 
 function formatLedgerDate(iso: string): string {
@@ -115,16 +116,14 @@ export default function SettingsPage() {
   if (loading || !user) {
     return (
       <WorkspaceShell>
-        <div className="flex-1 flex items-center justify-center py-24">
-          <Loader2 className="w-5 h-5 animate-spin text-white" />
-        </div>
+        <AccountSettingsSkeleton />
       </WorkspaceShell>
     );
   }
 
   return (
     <WorkspaceShell>
-      <main className="mx-auto w-full max-w-[920px] px-4 sm:px-6 py-10 sm:py-14 space-y-7">
+      <main className="skeleton-fade-in mx-auto w-full max-w-[920px] px-4 sm:px-6 py-10 sm:py-14 space-y-7">
         <div className="text-white space-y-1.5">
           <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-[-0.025em]">
             Account Settings

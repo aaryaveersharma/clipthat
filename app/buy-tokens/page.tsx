@@ -20,14 +20,17 @@ import {
 } from '@/src/lib/currency';
 import { useAuth } from '@/src/components/AuthProvider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import { BuyTokensBalanceSkeleton } from '@/src/components/skeletons/PageSkeletons';
+import { SkeletonButton } from '@/src/components/skeletons/SkeletonPrimitives';
 
 const QUICK_AMOUNTS_INR = [99, 249, 498, 999, 2490];
 
 export default function BuyTokensPage() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const [amountInput, setAmountInput] = useState('249');
   const [exactQuickInr, setExactQuickInr] = useState<number | null>(249);
   const [currencyCtx, setCurrencyCtx] = useState<CurrencyContext | null>(null);
+  const [currencyLoading, setCurrencyLoading] = useState(true);
   const [displayMode, setDisplayMode] = useState<'local' | 'inr'>('local');
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
   const [checkoutNoticeOpen, setCheckoutNoticeOpen] = useState(false);
@@ -52,7 +55,10 @@ export default function BuyTokensPage() {
           setExactQuickInr(INR_PER_TEN_TOKENS);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setCurrencyLoading(false);
+      });
     return () => {
       active = false;
     };
@@ -191,25 +197,27 @@ export default function BuyTokensPage() {
           <p className="mt-3 text-sm sm:text-base text-white/90 max-w-xl mx-auto leading-relaxed">
             {showLocalCurrency && currencyCtx ? (
               <>
-                No subscriptions. {bundleDisplay} (~₹{INR_PER_TEN_TOKENS} INR) equals 10 tokens (up to 50 vertical Shorts at 0.2 tokens per Short).
+                No subscriptions. {bundleDisplay} (~₹{INR_PER_TEN_TOKENS} INR) equals 10 tokens (generates 50 vertical Shorts at 0.2 tokens per Short).
               </>
             ) : (
               <>
-                No subscriptions. ₹249 equals 10 tokens (up to 50 vertical Shorts at 0.2 tokens per Short).
+                No subscriptions. ₹249 equals 10 tokens (generates 50 vertical Shorts at 0.2 tokens per Short).
               </>
             )}
           </p>
         </div>
 
         <div className="rounded-[4px] bg-white border border-black/[0.1] p-6 sm:p-9 text-[#141A12] shadow-[0_24px_70px_rgba(16,36,78,0.12)]">
-          {user && (
-            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-black/[0.07] text-xs">
+          {authLoading ? (
+            <BuyTokensBalanceSkeleton />
+          ) : user ? (
+            <div className="skeleton-fade-in mb-6 flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-black/[0.07] text-xs">
               <span className="text-[#141A12]/65">Current Account Balance</span>
               <span className="font-mono text-sm font-semibold text-[#141A12] tabular-nums">
                 {formatTokenCount(user.totalMillitokens)} tokens available
               </span>
             </div>
-          )}
+          ) : null}
 
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -220,8 +228,10 @@ export default function BuyTokensPage() {
                 Enter Amount
               </label>
 
-              {currencyCtx && currencyCtx.currencyCode !== 'INR' && (
-                <div className="inline-flex items-center gap-1 rounded-xl border border-black/10 bg-[#F6F8FC] p-0.5 text-[11px] font-mono">
+              {currencyLoading ? (
+                <SkeletonButton delayMs={80} className="h-7 w-32 rounded-xl" />
+              ) : currencyCtx && currencyCtx.currencyCode !== 'INR' ? (
+                <div className="skeleton-fade-in inline-flex items-center gap-1 rounded-xl border border-black/10 bg-[#F6F8FC] p-0.5 text-[11px] font-mono">
                   <button
                     type="button"
                     onClick={() => handleToggleCurrency('local')}
@@ -248,7 +258,7 @@ export default function BuyTokensPage() {
                     INR (₹)
                   </button>
                 </div>
-              )}
+              ) : null}
             </div>
 
             <div className="flex items-baseline gap-2 border-b-2 border-black/15 focus-within:border-[#2B74E4] pb-3 transition-colors">
@@ -345,9 +355,11 @@ export default function BuyTokensPage() {
                 </div>
 
                 <div className="sm:text-right border-t sm:border-t-0 pt-3 sm:pt-0 border-black/[0.08]">
-                  <p className="text-xs text-[#141A12]/60">Estimated Shorts capacity</p>
-                  <p className="mt-1 font-display text-2xl font-medium text-[#2B74E4] tabular-nums">
-                    Up to {shortsCapacity} Shorts
+                  <p className="text-xs font-mono uppercase tracking-wider text-[#141A12]/60 tabular-nums">
+                    {formattedTokens} TOKENS
+                  </p>
+                  <p className="mt-1 font-display text-2xl font-semibold text-[#2B74E4] tabular-nums uppercase">
+                    GENERATES {shortsCapacity} {shortsCapacity === 1 ? 'SHORT' : 'SHORTS'}
                   </p>
                   <p className="text-[11px] text-[#141A12]/55">0.2 tokens per Short</p>
                 </div>

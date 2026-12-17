@@ -246,8 +246,86 @@ html[data-branding-ready='true'] .grain-texture {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .hero-ambient-layer {
-    animation: none !important;
+/* Application-wide GPU-composited skeleton loading animations (transform & opacity only) */
+@keyframes skeleton-sweep {
+  0% {
+    transform: translate3d(-115%, 0, 0);
+  }
+  100% {
+    transform: translate3d(115%, 0, 0);
   }
 }
+
+@keyframes skeleton-breathe {
+  0%,
+  100% {
+    opacity: 0.88;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes skeleton-content-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.skeleton-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    104deg,
+    transparent 22%,
+    rgba(255, 255, 255, 0.56) 50%,
+    transparent 78%
+  );
+  transform: translate3d(-115%, 0, 0);
+  animation: skeleton-sweep 1.7s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation-delay: var(--skeleton-delay, 0ms);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.skeleton-shimmer-dark::after {
+  background: linear-gradient(
+    104deg,
+    transparent 22%,
+    rgba(255, 255, 255, 0.14) 50%,
+    transparent 78%
+  );
+}
+
+.skeleton-breathe {
+  animation: skeleton-breathe 2.6s ease-in-out infinite;
+  animation-delay: var(--skeleton-delay, 0ms);
+  will-change: opacity;
+}
+
+.skeleton-fade-in {
+  animation: skeleton-content-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-ambient-layer,
+  .skeleton-shimmer::after,
+  .skeleton-breathe,
+  .skeleton-fade-in {
+    animation: none !important;
+  }
+  .skeleton-shimmer::after {
+    display: none;
+  }
+}
+

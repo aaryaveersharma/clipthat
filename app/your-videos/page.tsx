@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
 import { AnimatedDownloadButton } from '@/src/components/DownloadToastProvider';
+import { HistoryCardsSkeleton } from '@/src/components/skeletons/PageSkeletons';
 import { buildUniqueShortFilename } from '@/src/shared/clipthat-config';
 import type { UserGenerationItem, GenerationFileItem } from '@/app/api/videos/history/route';
 
@@ -230,12 +231,7 @@ export default function YourVideosPage() {
         </div>
 
         {/* Loading state */}
-        {loading && (
-          <div className="py-20 flex flex-col items-center justify-center text-white/80 space-y-3">
-            <Loader2 className="w-8 h-8 animate-spin text-white" />
-            <p className="text-sm font-medium">Loading your video library...</p>
-          </div>
-        )}
+        {loading && <HistoryCardsSkeleton count={6} />}
 
         {/* Error state */}
         {error && !loading && (
@@ -275,7 +271,7 @@ export default function YourVideosPage() {
 
         {/* Generations Grid */}
         {!loading && !error && filteredGenerations.length > 0 && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="skeleton-fade-in grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {filteredGenerations.map((gen) => {
               const isProcessing = gen.status === 'processing';
               const isFailed = gen.status === 'failed';

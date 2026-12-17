@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { savePendingUrl, useAuth } from '@/src/components/AuthProvider';
+import { isAcceptedYoutubeUrl } from '@/src/shared/clipthat-config';
 import { WhyChooseUsWheel } from '@/src/components/WhyChooseUsWheel';
 import { BrandCollageSection } from '@/src/components/BrandCollageSection';
 import { RevealFooter } from '@/src/components/RevealFooter';
@@ -151,6 +152,13 @@ export default function ClipThatHomePage() {
     router.push('/clipper-hub');
   };
 
+  const handleClearUrlInput = () => {
+    if (validatingVideo) return;
+    setYoutubeUrl('');
+    setErrorPopup(null);
+    urlInputRef.current?.focus();
+  };
+
   const handlePlusClick = () => {
     if (validatingVideo) return;
     if (fileInputRef.current) {
@@ -200,6 +208,7 @@ export default function ClipThatHomePage() {
 
   const currentSlide = HERO_SLIDES[activeSlide];
   const canSubmitHero = Boolean(selectedVideo || youtubeUrl.trim()) && !validatingVideo;
+  const showClearUrlIcon = !selectedVideo && isAcceptedYoutubeUrl(youtubeUrl);
 
   return (
     <div className="relative bg-[#3378E6] overflow-x-clip">
@@ -401,16 +410,28 @@ export default function ClipThatHomePage() {
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
-                    onClick={handlePlusClick}
+                    onClick={showClearUrlIcon ? handleClearUrlInput : handlePlusClick}
                     disabled={validatingVideo}
-                    title="Upload a video from your device (max 30 min)"
-                    aria-label="Upload a video from your device"
+                    title={
+                      showClearUrlIcon
+                        ? 'Clear YouTube link'
+                        : 'Upload a video from your device (max 30 min)'
+                    }
+                    aria-label={
+                      showClearUrlIcon
+                        ? 'Clear YouTube link'
+                        : 'Upload a video from your device'
+                    }
                     className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 flex items-center justify-center text-white/90 transition-colors shrink-0 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                   >
                     {validatingVideo ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                      <Plus className="w-4 h-4" />
+                      <Plus
+                        className={`w-4 h-4 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                          showClearUrlIcon ? 'rotate-45' : 'rotate-0'
+                        }`}
+                      />
                     )}
                   </button>
 

@@ -32,6 +32,7 @@ import {
 import { useAuth } from '@/src/components/AuthProvider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
 import { AnimatedDownloadButton } from '@/src/components/DownloadToastProvider';
+import { GenerationDetailSkeleton } from '@/src/components/skeletons/PageSkeletons';
 import type { LiveJobStatus } from '@/src/shared/types';
 
 function renderStageIcon(id: string) {
@@ -136,12 +137,10 @@ export default function GenerateJobPage() {
     return () => window.clearInterval(id);
   }, [user, jobId, job?.stage, pollStatus]);
 
-  if (loading || !user) {
+  if (loading || !user || (!job && !fetchError)) {
     return (
       <WorkspaceShell>
-        <div className="flex-1 flex items-center justify-center py-24">
-          <Loader2 className="w-5 h-5 animate-spin text-white" />
-        </div>
+        <GenerationDetailSkeleton />
       </WorkspaceShell>
     );
   }
@@ -157,7 +156,7 @@ export default function GenerateJobPage() {
 
   return (
     <WorkspaceShell>
-      <main className="mx-auto w-full max-w-[1040px] px-4 sm:px-6 py-8 sm:py-12 space-y-8">
+      <main className="skeleton-fade-in mx-auto w-full max-w-[1040px] px-4 sm:px-6 py-8 sm:py-12 space-y-8">
         {/* Top bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-white">
           <div className="space-y-1.5">

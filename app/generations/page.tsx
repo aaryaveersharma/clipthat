@@ -15,6 +15,7 @@ import {
 import { formatTokenCount } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import { GenerationsPageSkeleton } from '@/src/components/skeletons/PageSkeletons';
 import type { GenerationHistoryRecord } from '@/src/shared/types';
 
 function formatTimestamp(iso: string): string {
@@ -131,16 +132,14 @@ export default function GenerationsPage() {
   if (loading || !user) {
     return (
       <WorkspaceShell>
-        <div className="flex-1 flex items-center justify-center py-24">
-          <Loader2 className="w-5 h-5 animate-spin text-white" />
-        </div>
+        <GenerationsPageSkeleton includeHeader={true} />
       </WorkspaceShell>
     );
   }
 
   return (
     <WorkspaceShell>
-      <main className="mx-auto w-full max-w-[960px] px-4 sm:px-6 py-10 sm:py-14 space-y-8">
+      <main className="skeleton-fade-in mx-auto w-full max-w-[960px] px-4 sm:px-6 py-10 sm:py-14 space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 text-white">
           <div>
             <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-[-0.025em]">
@@ -157,26 +156,28 @@ export default function GenerationsPage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="rounded-[22px] border border-black/[0.08] bg-white px-5 py-4 shadow-sm">
-            <div className="text-xs text-[#141A12]/60">Total Runs</div>
-            <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[#141A12]">
-              {stats.count}
+        {!fetching && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="rounded-[22px] border border-black/[0.08] bg-white px-5 py-4 shadow-sm">
+              <div className="text-xs text-[#141A12]/60">Total Runs</div>
+              <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[#141A12]">
+                {stats.count}
+              </div>
+            </div>
+            <div className="rounded-[22px] border border-black/[0.08] bg-white px-5 py-4 shadow-sm">
+              <div className="text-xs text-[#141A12]/60">Shorts Rendered</div>
+              <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[#141A12]">
+                {stats.totalShorts}
+              </div>
+            </div>
+            <div className="rounded-[22px] border border-black/[0.08] bg-white px-5 py-4 shadow-sm">
+              <div className="text-xs text-[#141A12]/60">Net Tokens Used</div>
+              <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[#141A12]">
+                {formatTokenCount(stats.netMillitokens)}
+              </div>
             </div>
           </div>
-          <div className="rounded-[22px] border border-black/[0.08] bg-white px-5 py-4 shadow-sm">
-            <div className="text-xs text-[#141A12]/60">Shorts Rendered</div>
-            <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[#141A12]">
-              {stats.totalShorts}
-            </div>
-          </div>
-          <div className="rounded-[22px] border border-black/[0.08] bg-white px-5 py-4 shadow-sm">
-            <div className="text-xs text-[#141A12]/60">Net Tokens Used</div>
-            <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[#141A12]">
-              {formatTokenCount(stats.netMillitokens)}
-            </div>
-          </div>
-        </div>
+        )}
 
         {error && (
           <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -185,10 +186,7 @@ export default function GenerationsPage() {
         )}
 
         {fetching ? (
-          <div className="rounded-[24px] border border-black/[0.08] bg-white p-12 flex items-center justify-center gap-3 text-sm text-[#141A12]/65">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Loading generation records...</span>
-          </div>
+          <GenerationsPageSkeleton includeHeader={false} />
         ) : generations.length === 0 ? (
           <div className="rounded-[24px] border border-black/[0.08] bg-white p-10 text-center space-y-4 shadow-sm">
             <div className="mx-auto w-12 h-12 rounded-2xl border border-black/10 bg-[#F7F9FC] flex items-center justify-center text-[#2B74E4]">

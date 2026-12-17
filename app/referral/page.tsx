@@ -22,6 +22,7 @@ import {
 } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import { ReferralDashboardSkeleton } from '@/src/components/skeletons/PageSkeletons';
 import type { ReferralActivityItem } from '@/src/shared/types';
 
 interface ReferralApiPayload {
@@ -140,11 +141,8 @@ export default function ReferralPage() {
               </Link>
             </div>
           </section>
-        ) : fetching ? (
-          <section className="rounded-[26px] border border-black/[0.08] bg-white p-10 flex items-center justify-center gap-3 text-sm text-[#141A12]/70 shadow-[0_18px_50px_rgba(16,32,68,0.08)]">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Loading your referral dashboard...</span>
-          </section>
+        ) : loading || fetching ? (
+          <ReferralDashboardSkeleton />
         ) : (
           <>
             {error && (

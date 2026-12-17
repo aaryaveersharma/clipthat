@@ -23,11 +23,14 @@ import {
   formatDurationLimitLabel,
   formatTokenCount,
   INR_PER_TEN_TOKENS,
+  isAcceptedYoutubeUrl,
   shortsToMillitokens,
   SUBTITLE_COLOR_PRESETS,
   SUBTITLE_OUTLINE_PRESETS,
   VERIFIED_SUBTITLE_FONTS,
 } from '@/src/shared/clipthat-config';
+import { DashboardSkeleton } from '@/src/components/skeletons/PageSkeletons';
+import { SkeletonBase, SkeletonText } from '@/src/components/skeletons/SkeletonPrimitives';
 import { formatCurrencyAmount, type CurrencyContext } from '@/src/lib/currency';
 import {
   clearPendingUrl,
@@ -246,6 +249,16 @@ function DashboardContent() {
     } else {
       clearPendingUrl();
     }
+  };
+
+  const handleClearUrlInput = () => {
+    if (isSubmitting || validatingVideo) return;
+    handleUrlChange('');
+    setPreviewData(null);
+    setPreviewError(null);
+    setPreviewLoading(false);
+    lastAutoScrolledVideoRef.current = null;
+    urlInputRef.current?.focus();
   };
 
   const handlePlusUploadClick = () => {
@@ -492,9 +505,7 @@ function DashboardContent() {
   if (loading || !user) {
     return (
       <WorkspaceShell>
-        <div className="flex-1 flex items-center justify-center py-24">
-          <Loader2 className="w-5 h-5 animate-spin text-white" />
-        </div>
+        <DashboardSkeleton />
       </WorkspaceShell>
     );
   }
@@ -502,12 +513,14 @@ function DashboardContent() {
   const firstName = (user.name || 'Creator').trim().split(/\s+/)[0];
   const requiredMilli = shortsToMillitokens(requestedShorts);
   const hasUrl = youtubeUrl.trim().length > 0;
+  const showClearUrlIcon = !selectedVideo && isAcceptedYoutubeUrl(youtubeUrl) && !previewError;
   const activeFontMeta =
     VERIFIED_SUBTITLE_FONTS.find((f) => f.id === subtitleSettings.fontFamily) ||
     VERIFIED_SUBTITLE_FONTS[0];
 
   return (
     <WorkspaceShell>
+      <div className="skeleton-fade-in flex-1 flex flex-col">
       {/* UPPER HALF — Blue Sandy Workspace Surface (Reference 4 split architecture) */}
       <section className="relative pt-8 sm:pt-12 pb-12 px-4 sm:px-6">
         <div className="mx-auto max-w-[820px] flex flex-col items-center text-center">
@@ -573,16 +586,28 @@ function DashboardContent() {
               <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
-                  onClick={handlePlusUploadClick}
+                  onClick={showClearUrlIcon ? handleClearUrlInput : handlePlusUploadClick}
                   disabled={isSubmitting || validatingVideo}
-                  title={`Upload a video from your device (max ${userMaxDurationLabel})`}
-                  aria-label="Upload a video from your device"
+                  title={
+                    showClearUrlIcon
+                      ? 'Clear YouTube link'
+                      : `Upload a video from your device (max ${userMaxDurationLabel})`
+                  }
+                  aria-label={
+                    showClearUrlIcon
+                      ? 'Clear YouTube link'
+                      : 'Upload a video from your device'
+                  }
                   className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 flex items-center justify-center text-white/90 transition-colors shrink-0 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                 >
                   {validatingVideo ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
-                    <Plus className="w-4 h-4" />
+                    <Plus
+                      className={`w-4 h-4 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                        showClearUrlIcon ? 'rotate-45' : 'rotate-0'
+                      }`}
+                    />
                   )}
                 </button>
 
@@ -736,9 +761,15 @@ function DashboardContent() {
             ) : (previewLoading || previewData || previewError) ? (
               <div className="rounded-[18px] border border-black/[0.09] bg-[#F7F9FC] p-3 sm:p-3.5">
                 {previewLoading ? (
-                  <div className="flex items-center gap-3 text-sm text-[#141A12]/70 py-1.5">
-                    <Loader2 className="w-4 h-4 animate-spin text-[#2B74E4]" />
-                    <span>Fetching YouTube video details...</span>
+                  <div className="flex items-center gap-3.5" aria-busy="true" aria-label="Loading YouTube preview">
+                    <SkeletonBase
+                      delayMs={0}
+                      className="w-28 sm:w-32 aspect-video rounded-lg shrink-0"
+                    />
+                    <div className="space-y-2 flex-1">
+                      <SkeletonText delayMs={70} className="h-3.5 w-36 rounded-full" />
+                      <SkeletonText delayMs={130} breathe className="h-3 w-52 max-w-full rounded-full" />
+                    </div>
                   </div>
                 ) : previewError ? (
                   <div className="flex items-center gap-2.5 text-sm text-red-700 py-1">
@@ -1252,6 +1283,7 @@ function DashboardContent() {
           </motion.div>
         )}
       </AnimatePresence>
+      </div>
     </WorkspaceShell>
   );
 }
@@ -1261,9 +1293,7 @@ export default function DashboardPage() {
     <Suspense
       fallback={
         <WorkspaceShell>
-          <div className="flex-1 flex items-center justify-center py-24">
-            <Loader2 className="w-5 h-5 animate-spin text-white" />
-          </div>
+          <DashboardSkeleton />
         </WorkspaceShell>
       }
     >

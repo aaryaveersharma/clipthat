@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { AuthFormCard } from '@/src/components/AuthFormCard';
+import { AuthPageSkeleton } from '@/src/components/skeletons/PageSkeletons';
 import {
   readPendingUrl,
   savePendingReferralCode,
@@ -94,13 +95,7 @@ function AuthPageContent() {
 
 export default function AuthPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="sandy-auth-canvas fixed inset-0 h-[100dvh] w-full overflow-hidden overscroll-none bg-white flex items-center justify-center text-sm text-[#141A12]">
-          Loading authentication...
-        </div>
-      }
-    >
+    <Suspense fallback={<AuthPageSkeleton />}>
       <AuthPageContent />
     </Suspense>
   );

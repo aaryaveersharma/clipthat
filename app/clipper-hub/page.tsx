@@ -12,6 +12,7 @@ import {
 import { useAuth } from '@/src/components/AuthProvider';
 import { ConnectedNumberedSteps } from '@/src/components/ConnectedNumberedSteps';
 import { WorkspaceShell } from '@/src/components/WorkspaceShell';
+import { ClipperHubFormSkeleton } from '@/src/components/skeletons/PageSkeletons';
 
 export default function ClipperHubPage() {
   const { user, loading, refreshUser, supabaseConfigured } = useAuth();
@@ -117,10 +118,7 @@ export default function ClipperHubPage() {
           {/* Left: Waitlist Registration Card or Confirmation */}
           <section className="lg:col-span-7 rounded-[4px] border border-black/[0.08] bg-white p-6 sm:p-8 shadow-[0_16px_48px_rgba(16,32,68,0.08)]">
             {loading ? (
-              <div className="py-10 flex items-center justify-center gap-2 text-sm text-[#141A12]/60">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Checking waitlist status...</span>
-              </div>
+              <ClipperHubFormSkeleton />
             ) : waitlistSuccess ? (
               <div className="space-y-5">
                 <div className="inline-flex items-center gap-2 rounded-full bg-emerald-50 border border-emerald-200 px-3.5 py-1.5 text-xs font-medium text-emerald-800">

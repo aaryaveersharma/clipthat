@@ -367,3 +367,35 @@ export function buildUniqueZipFilename(params: {
   return `clipthat-${cleanGenId}-shorts.zip`;
 }
 
+export function isAcceptedYoutubeUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(host)) {
+    return false;
+  }
+  let vid = '';
+  if (host === 'youtu.be') {
+    vid = parsed.pathname.replace(/^\/+/, '').split('/')[0] || '';
+  } else if (parsed.pathname.startsWith('/shorts/')) {
+    vid = parsed.pathname.split('/')[2] || '';
+  } else if (parsed.pathname.startsWith('/embed/')) {
+    vid = parsed.pathname.split('/')[2] || '';
+  } else if (parsed.pathname.startsWith('/live/')) {
+    vid = parsed.pathname.split('/')[2] || '';
+  } else {
+    vid = parsed.searchParams.get('v') || '';
+  }
+  return /^[A-Za-z0-9_-]{11}$/.test(vid);
+}
+
+
