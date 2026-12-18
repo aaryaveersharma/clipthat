@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, CheckCircle2, Coins, Globe2, Info, Lock, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Coins, Globe2, Info, LockKeyhole, ShieldCheck } from 'lucide-react';
 import {
   formatTokenCount,
   INR_PER_TEN_TOKENS,
@@ -411,24 +411,14 @@ export default function BuyTokensPage() {
           </div>
         </div>
 
-        {/* Honest Payment Gateway Trust Indicators */}
+        {/* Payment Gateway Trust Indicators */}
         <div
-          aria-label="Payment gateway providers"
-          className="mt-6 flex flex-wrap items-center justify-center gap-4 text-xs text-[#141A12]/70"
+          aria-label="Payment security"
+          className="mt-6 flex items-center justify-center text-xs text-[#141A12]/75"
         >
-          <span className="inline-flex items-center gap-1.5 font-medium text-[#141A12]/80">
-            <Lock className="w-3.5 h-3.5 text-[#2B74E4]" aria-hidden="true" />
-            <span>
-              Secured by Razorpay
-              {razorpayConfigured ? '' : ' (Pending verification)'}
-            </span>
-          </span>
-          <span aria-hidden="true" className="text-[#141A12]/30">
-            ·
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-medium text-[#141A12]/75">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#141A12]/60" aria-hidden="true" />
-            <span>PayPal (Planned international option)</span>
+          <span className="inline-flex items-center gap-2 font-medium text-[#141A12]/80">
+            <LockKeyhole className="w-4 h-4 text-[#2B74E4] stroke-[2.2]" aria-hidden="true" />
+            <span>Secured by Razorpay and PayPal</span>
           </span>
         </div>
       </main>
