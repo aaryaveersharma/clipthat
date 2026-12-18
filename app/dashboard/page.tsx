@@ -85,7 +85,7 @@ function DashboardContent() {
   const [subtitleSettings, setSubtitleSettings] = useState<SubtitleCustomization>(
     DEFAULT_SUBTITLE_SETTINGS
   );
-  const [fontPage, setFontPage] = useState<1 | 2>(defaultCaptionPage);
+  const [fontPage, setFontPage] = useState<1 | 2>(1);
 
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState<YoutubePreviewData | null>(null);

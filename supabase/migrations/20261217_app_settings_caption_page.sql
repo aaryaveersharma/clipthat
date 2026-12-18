@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS public.app_settings (
 
 INSERT INTO public.app_settings (key, value)
 VALUES ('default_caption_page', '{"page": 1}'::jsonb)
-ON CONFLICT (key) DO NOTHING;
+ON CONFLICT (key) DO UPDATE SET value = '{"page": 1}'::jsonb;
 
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 
