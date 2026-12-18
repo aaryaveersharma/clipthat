@@ -524,17 +524,6 @@ function DashboardContent() {
     }
   };
 
-  const handleQuickTickAction = () => {
-    if (isSubmitting || validatingVideo || !user) return;
-    const trimmed = youtubeUrl.trim();
-    if (!selectedVideo && !trimmed) {
-      urlInputRef.current?.focus();
-      setErrorMsg('Paste a YouTube link or upload a video first.');
-      return;
-    }
-    void handleGenerate();
-  };
-
   const scrollToHowItWorks = () => {
     document.getElementById('how-it-works')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -682,36 +671,10 @@ function DashboardContent() {
             </div>
           </form>
 
-          {/* Sleek Minimal Green Tick Confirmation Action — Left-aligned directly under URL composer */}
-          <div className="mt-2.5 w-full max-w-[680px] flex items-center justify-start">
-            <button
-              type="button"
-              onClick={handleQuickTickAction}
-              disabled={isSubmitting || validatingVideo}
-              aria-label={
-                selectedVideo || hasUrl
-                  ? 'Confirm input and generate Shorts'
-                  : 'Focus YouTube link input'
-              }
-              title={
-                selectedVideo || hasUrl
-                  ? 'Generate Shorts from current input'
-                  : 'Paste a YouTube link or upload a video'
-              }
-              className="h-9 w-9 rounded-full bg-white/95 hover:bg-white border border-white/60 shadow-xs flex items-center justify-center transition-all cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-            >
-              {isSubmitting ? (
-                <Loader2 className="w-4 h-4 text-[#16A34A] animate-spin" />
-              ) : (
-                <Check className="w-4 h-4 text-[#16A34A] stroke-[2.5]" aria-hidden="true" />
-              )}
-            </button>
-          </div>
-
           {errorMsg && (
             <div
               role="alert"
-              className="mt-3.5 w-full max-w-[680px] rounded-2xl border border-red-200 bg-white/95 px-4 py-3 text-xs text-red-700 flex items-center gap-2 text-left shadow-sm"
+              className="mt-4 w-full max-w-[680px] rounded-2xl border border-red-200 bg-white/95 px-4 py-3 text-xs text-red-700 flex items-center gap-2 text-left shadow-sm"
             >
               <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
               <span>{errorMsg}</span>
@@ -719,7 +682,7 @@ function DashboardContent() {
           )}
 
           {/* Compact Action Elements Directly Below URL Box */}
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
               onClick={scrollToHowItWorks}
