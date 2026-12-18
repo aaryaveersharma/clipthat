@@ -157,7 +157,7 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
               </div>
             </div>
             <div className="text-right shrink-0">
-              <p className="font-display text-xs font-semibold tracking-tight tabular-nums text-white">
+              <p className="text-xs font-semibold tracking-tight tabular-nums text-white">
                 {formatTokenCount(user.totalMillitokens)}
               </p>
               <p className="text-[10px] text-neutral-500 font-medium">tokens</p>

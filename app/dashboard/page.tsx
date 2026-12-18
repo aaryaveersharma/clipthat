@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   ArrowUp,
   Check,
@@ -22,6 +23,7 @@ import {
   DEFAULT_SUBTITLE_SETTINGS,
   formatDurationLimitLabel,
   formatTokenCount,
+  getSubtitleFontsForPage,
   INR_PER_TEN_TOKENS,
   isAcceptedYoutubeUrl,
   shortsToMillitokens,
@@ -76,13 +78,14 @@ function isCandidateYoutubeUrl(raw: string): boolean {
 function DashboardContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, loading, refreshUser, updatePreferences } = useAuth();
+  const { user, loading, defaultCaptionPage, refreshUser, updatePreferences } = useAuth();
 
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [requestedShorts, setRequestedShorts] = useState(5);
   const [subtitleSettings, setSubtitleSettings] = useState<SubtitleCustomization>(
     DEFAULT_SUBTITLE_SETTINGS
   );
+  const [fontPage, setFontPage] = useState<1 | 2>(defaultCaptionPage);
 
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState<YoutubePreviewData | null>(null);
@@ -107,12 +110,20 @@ function DashboardContent() {
   const lastAutoScrolledVideoRef = useRef<string | null>(null);
   const hydratedPrefsRef = useRef(false);
   const consumedPendingUploadRef = useRef(false);
+  const userSwitchedFontPageRef = useRef(false);
   const isAuthenticated = Boolean(user);
   const shouldAutoScrollCustomization = Boolean(
     user && !user.hasConfiguredPreferences && !user.hasPreviousGeneration
   );
   const shouldAutoScrollCustomizationRef = useRef(false);
   shouldAutoScrollCustomizationRef.current = shouldAutoScrollCustomization;
+
+  // Apply admin-configured default caption page until user manually navigates pages
+  useEffect(() => {
+    if (!userSwitchedFontPageRef.current) {
+      setFontPage(defaultCaptionPage);
+    }
+  }, [defaultCaptionPage]);
 
   // Restore preserved URL from query parameter or session storage
   useEffect(() => {
@@ -513,6 +524,17 @@ function DashboardContent() {
     }
   };
 
+  const handleQuickTickAction = () => {
+    if (isSubmitting || validatingVideo || !user) return;
+    const trimmed = youtubeUrl.trim();
+    if (!selectedVideo && !trimmed) {
+      urlInputRef.current?.focus();
+      setErrorMsg('Paste a YouTube link or upload a video first.');
+      return;
+    }
+    void handleGenerate();
+  };
+
   const scrollToHowItWorks = () => {
     document.getElementById('how-it-works')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -660,10 +682,36 @@ function DashboardContent() {
             </div>
           </form>
 
+          {/* Sleek Minimal Green Tick Confirmation Action — Left-aligned directly under URL composer */}
+          <div className="mt-2.5 w-full max-w-[680px] flex items-center justify-start">
+            <button
+              type="button"
+              onClick={handleQuickTickAction}
+              disabled={isSubmitting || validatingVideo}
+              aria-label={
+                selectedVideo || hasUrl
+                  ? 'Confirm input and generate Shorts'
+                  : 'Focus YouTube link input'
+              }
+              title={
+                selectedVideo || hasUrl
+                  ? 'Generate Shorts from current input'
+                  : 'Paste a YouTube link or upload a video'
+              }
+              className="h-9 w-9 rounded-full bg-white/95 hover:bg-white border border-white/60 shadow-xs flex items-center justify-center transition-all cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            >
+              {isSubmitting ? (
+                <Loader2 className="w-4 h-4 text-[#16A34A] animate-spin" />
+              ) : (
+                <Check className="w-4 h-4 text-[#16A34A] stroke-[2.5]" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
           {errorMsg && (
             <div
               role="alert"
-              className="mt-4 w-full max-w-[680px] rounded-2xl border border-red-200 bg-white/95 px-4 py-3 text-xs text-red-700 flex items-center gap-2 text-left shadow-sm"
+              className="mt-3.5 w-full max-w-[680px] rounded-2xl border border-red-200 bg-white/95 px-4 py-3 text-xs text-red-700 flex items-center gap-2 text-left shadow-sm"
             >
               <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
               <span>{errorMsg}</span>
@@ -671,7 +719,7 @@ function DashboardContent() {
           )}
 
           {/* Compact Action Elements Directly Below URL Box */}
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
               onClick={scrollToHowItWorks}
@@ -724,7 +772,7 @@ function DashboardContent() {
               </div>
               <div className="text-left sm:text-right shrink-0">
                 <p className="text-xs text-[#141A12]/55">Estimated cost</p>
-                <p className="font-mono text-base font-semibold tabular-nums text-[#141A12]">
+                <p className="text-base font-semibold tabular-nums text-[#141A12]">
                   {formatTokenCount(requiredMilli)} token{requiredMilli === 1000 ? '' : 's'}
                 </p>
               </div>
@@ -816,333 +864,376 @@ function DashboardContent() {
               </div>
             ) : null}
 
-            {/* 4-Step Connected Numbered Customization System (Scroll-animated connecting lines only) */}
-            <ConnectedNumberedSteps
-              animateLinesOnScroll={true}
-              steps={[
-                {
-                  number: 1,
-                  active: true,
-                  title: 'Select Shorts',
-                  description:
-                    'Choose 1 to 5 vertical Shorts to extract (defaults to 5). Charged strictly at 0.2 tokens per Short.',
-                  content: (
-                    <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            {/* Clean Non-Numbered Left-Aligned Customization Blocks */}
+            <div className="space-y-9">
+              {/* Select Shorts */}
+              <div className="space-y-3.5">
+                <div>
+                  <h3 className="font-display text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[#141A12]">
+                    Select Shorts
+                  </h3>
+                  <p className="mt-1 text-sm text-[#141A12]/72 leading-relaxed">
+                    Choose 1 to 5 vertical Shorts to extract (defaults to 5). Charged strictly at 0.2 tokens per Short.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 bg-white p-1"
+                    role="group"
+                    aria-label="Select Shorts"
+                  >
+                    {[1, 2, 3, 4, 5].map((count) => {
+                      const active = requestedShorts === count;
+                      return (
+                        <button
+                          key={count}
+                          type="button"
+                          onClick={() => handleShortsSelect(count)}
+                          className={`min-h-[40px] min-w-[46px] px-3.5 rounded-lg text-sm font-semibold tabular-nums transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#141A12] text-white shadow-sm'
+                              : 'text-[#141A12]/70 hover:text-[#141A12] hover:bg-black/[0.04]'
+                          }`}
+                        >
+                          {count}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="text-xs sm:text-sm text-[#141A12]/75 tabular-nums">
+                    <span className="font-semibold text-[#141A12]">
+                      {requestedShorts} Short{requestedShorts === 1 ? '' : 's'}
+                    </span>{' '}
+                    ·{' '}
+                    <span className="font-semibold text-[#2B74E4]">
+                      {formatTokenCount(requiredMilli)} token{requiredMilli === 1000 ? '' : 's'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Select Captions */}
+              <div className="space-y-3.5">
+                <div>
+                  <h3 className="font-display text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[#141A12]">
+                    Select Captions
+                  </h3>
+                  <p className="mt-1 text-sm text-[#141A12]/72 leading-relaxed">
+                    Preview real 9:16 caption placement, sizing, outline contrast, and backdrop box framing.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+                  {/* Live 9:16 Export Preview */}
+                  <div className="lg:col-span-4 flex flex-col items-center lg:items-start">
+                    <p className="text-xs font-medium text-[#141A12]/65 mb-2.5">
+                      Live 9:16 Export Preview
+                    </p>
+                    <div className="relative aspect-[9/16] w-[190px] rounded-2xl overflow-hidden border border-black/15 bg-gradient-to-b from-[#1e2420] via-[#131714] to-[#0a0c0a] flex flex-col justify-between p-4 shadow-md">
+                      <div className="flex items-center justify-between text-[10px] font-mono text-white/65">
+                        <span>1080×1920</span>
+                        <span>Tracked</span>
+                      </div>
+
                       <div
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 bg-white p-1"
-                        role="group"
-                        aria-label="Select Shorts"
+                        className={`flex flex-col flex-1 ${
+                          subtitleSettings.position === 'top'
+                            ? 'justify-start pt-4'
+                            : subtitleSettings.position === 'middle'
+                            ? 'justify-center'
+                            : 'justify-end pb-4'
+                        }`}
                       >
-                        {[1, 2, 3, 4, 5].map((count) => {
-                          const active = requestedShorts === count;
-                          return (
+                        <div className="text-center px-1">
+                          <span
+                            className="inline-block rounded-md px-2 py-1 leading-tight"
+                            style={{
+                              fontFamily: activeFontMeta.previewCssFamily,
+                              fontWeight: activeFontMeta.sampleWeight,
+                              color: subtitleSettings.textColor,
+                              fontSize:
+                                subtitleSettings.size === 'compact'
+                                  ? '13px'
+                                  : subtitleSettings.size === 'large'
+                                  ? '17px'
+                                  : '15px',
+                              backgroundColor: subtitleSettings.bgBox
+                                ? 'rgba(0,0,0,0.82)'
+                                : 'transparent',
+                              textShadow: subtitleSettings.bgBox
+                                ? 'none'
+                                : `0 2px 6px ${subtitleSettings.outlineColor}, 1px 1px 0 ${subtitleSettings.outlineColor}, -1px -1px 0 ${subtitleSettings.outlineColor}`,
+                            }}
+                          >
+                            Word-perfect burned captions
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Position, Size, Outline & Backdrop */}
+                  <div className="lg:col-span-8 space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <p className="text-xs font-medium text-[#141A12]/75 mb-2">
+                          Caption Position
+                        </p>
+                        <div className="grid grid-cols-3 gap-1 rounded-xl border border-black/10 bg-white p-1">
+                          {(['bottom', 'middle', 'top'] as const).map((pos) => (
                             <button
-                              key={count}
+                              key={pos}
                               type="button"
-                              onClick={() => handleShortsSelect(count)}
-                              className={`min-h-[40px] min-w-[46px] px-3.5 rounded-lg text-sm font-semibold tabular-nums transition-colors cursor-pointer ${
-                                active
-                                  ? 'bg-[#141A12] text-white shadow-sm'
-                                  : 'text-[#141A12]/70 hover:text-[#141A12] hover:bg-black/[0.04]'
+                              onClick={() => updateSub({ position: pos })}
+                              className={`min-h-[38px] rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
+                                subtitleSettings.position === pos
+                                  ? 'bg-[#141A12] text-white'
+                                  : 'text-[#141A12]/65 hover:text-[#141A12]'
                               }`}
                             >
-                              {count}
+                              {pos}
                             </button>
-                          );
-                        })}
+                          ))}
+                        </div>
                       </div>
 
-                      <div className="text-xs sm:text-sm text-[#141A12]/75 tabular-nums">
-                        <span className="font-semibold text-[#141A12]">{requestedShorts} Short{requestedShorts === 1 ? '' : 's'}</span>{' '}
-                        ·{' '}
-                        <span className="font-mono font-semibold text-[#2B74E4]">
-                          {formatTokenCount(requiredMilli)} token{requiredMilli === 1000 ? '' : 's'}
-                        </span>
+                      <div>
+                        <p className="text-xs font-medium text-[#141A12]/75 mb-2">
+                          Text Size
+                        </p>
+                        <div className="grid grid-cols-3 gap-1 rounded-xl border border-black/10 bg-white p-1">
+                          {(['compact', 'standard', 'large'] as const).map((sz) => (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => updateSub({ size: sz })}
+                              className={`min-h-[38px] rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
+                                subtitleSettings.size === sz
+                                  ? 'bg-[#141A12] text-white'
+                                  : 'text-[#141A12]/65 hover:text-[#141A12]'
+                              }`}
+                            >
+                              {sz}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
-                  ),
-                },
-                {
-                  number: 2,
-                  active: true,
-                  title: 'Select Captions',
-                  description:
-                    'Preview real 9:16 caption placement, sizing, outline contrast, and backdrop box framing.',
-                  content: (
-                    <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-                      {/* Live 9:16 Export Preview */}
-                      <div className="lg:col-span-4 flex flex-col items-center lg:items-start">
-                        <p className="text-xs font-medium text-[#141A12]/65 mb-2.5">
-                          Live 9:16 Export Preview
-                        </p>
-                        <div className="relative aspect-[9/16] w-[190px] rounded-2xl overflow-hidden border border-black/15 bg-gradient-to-b from-[#1e2420] via-[#131714] to-[#0a0c0a] flex flex-col justify-between p-4 shadow-md">
-                          <div className="flex items-center justify-between text-[10px] font-mono text-white/65">
-                            <span>1080×1920</span>
-                            <span>Tracked</span>
-                          </div>
 
-                          <div
-                            className={`flex flex-col flex-1 ${
-                              subtitleSettings.position === 'top'
-                                ? 'justify-start pt-4'
-                                : subtitleSettings.position === 'middle'
-                                ? 'justify-center'
-                                : 'justify-end pb-4'
+                    <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-black/[0.07]">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-[#141A12]/75">
+                          Outline:
+                        </span>
+                        {SUBTITLE_OUTLINE_PRESETS.map((ol) => (
+                          <button
+                            key={ol.hex}
+                            type="button"
+                            onClick={() => updateSub({ outlineColor: ol.hex })}
+                            title={`Outline ${ol.name}`}
+                            aria-label={`Outline color ${ol.name}`}
+                            className={`h-7 w-7 rounded-full border-2 cursor-pointer transition-transform ${
+                              subtitleSettings.outlineColor === ol.hex
+                                ? 'border-[#2B74E4] scale-110'
+                                : 'border-black/20 hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: ol.hex }}
+                          />
+                        ))}
+                      </div>
+
+                      <label className="inline-flex items-center gap-2.5 text-xs sm:text-sm font-medium text-[#141A12]/80 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={subtitleSettings.bgBox}
+                          onChange={(e) => updateSub({ bgBox: e.target.checked })}
+                          className="h-4 w-4 accent-[#141A12] rounded cursor-pointer"
+                        />
+                        <span>Caption Backdrop Box</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Select Colour & Paginated Fonts */}
+              <div className="space-y-3.5">
+                <div>
+                  <h3 className="font-display text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[#141A12]">
+                    Select Colour
+                  </h3>
+                  <p className="mt-1 text-sm text-[#141A12]/72 leading-relaxed">
+                    Your selected hex colour and font face are passed straight into FFmpeg ASS subtitle rendering.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 space-y-5">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-2.5">
+                      <span className="text-xs font-medium text-[#141A12]/75">
+                        Subtitle Text Colour
+                      </span>
+                      <span className="font-mono text-xs text-[#141A12]/70 tabular-nums">
+                        {subtitleSettings.textColor}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {SUBTITLE_COLOR_PRESETS.map((preset) => {
+                        const selected =
+                          subtitleSettings.textColor.toUpperCase() === preset.hex;
+                        return (
+                          <button
+                            key={preset.hex}
+                            type="button"
+                            onClick={() => updateSub({ textColor: preset.hex })}
+                            title={preset.name}
+                            aria-label={`Subtitle color ${preset.name}`}
+                            className={`h-9 w-9 rounded-full border-2 flex items-center justify-center transition-transform cursor-pointer ${
+                              selected
+                                ? 'border-[#141A12] scale-110 shadow-sm'
+                                : 'border-black/15 hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: preset.hex }}
+                          >
+                            {selected && (
+                              <Check
+                                className={`w-3.5 h-3.5 ${
+                                  preset.hex === '#FFFFFF' || preset.hex === '#F4E6A1'
+                                    ? 'text-black'
+                                    : 'text-white'
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+
+                      <label className="h-9 px-3 rounded-full border border-black/15 bg-white inline-flex items-center gap-2 text-xs font-medium text-[#141A12] cursor-pointer hover:border-black/35">
+                        <input
+                          type="color"
+                          value={subtitleSettings.textColor}
+                          onChange={(e) =>
+                            updateSub({ textColor: e.target.value.toUpperCase() })
+                          }
+                          aria-label="Custom subtitle hex color"
+                          className="h-5 w-5 bg-transparent border-0 cursor-pointer"
+                        />
+                        <span>Custom</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-2.5">
+                      <p className="text-xs font-medium text-[#141A12]/75">
+                        Subtitle Font Face
+                      </p>
+                      <span className="text-[11px] font-medium text-[#141A12]/55 tabular-nums">
+                        Page {fontPage} of 2
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {getSubtitleFontsForPage(fontPage).map((font) => {
+                        const selected = subtitleSettings.fontFamily === font.id;
+                        return (
+                          <button
+                            key={font.id}
+                            type="button"
+                            onClick={() => updateSub({ fontFamily: font.id })}
+                            className={`text-left rounded-xl border px-3.5 py-2.5 transition-colors cursor-pointer ${
+                              selected
+                                ? 'border-[#141A12] bg-white shadow-sm'
+                                : 'border-black/10 bg-white/75 hover:border-black/28'
                             }`}
                           >
-                            <div className="text-center px-1">
+                            <div className="flex items-center justify-between gap-2">
                               <span
-                                className="inline-block rounded-md px-2 py-1 leading-tight"
-                                style={{
-                                  fontFamily: activeFontMeta.previewCssFamily,
-                                  fontWeight: activeFontMeta.sampleWeight,
-                                  color: subtitleSettings.textColor,
-                                  fontSize:
-                                    subtitleSettings.size === 'compact'
-                                      ? '13px'
-                                      : subtitleSettings.size === 'large'
-                                      ? '17px'
-                                      : '15px',
-                                  backgroundColor: subtitleSettings.bgBox
-                                    ? 'rgba(0,0,0,0.82)'
-                                    : 'transparent',
-                                  textShadow: subtitleSettings.bgBox
-                                    ? 'none'
-                                    : `0 2px 6px ${subtitleSettings.outlineColor}, 1px 1px 0 ${subtitleSettings.outlineColor}, -1px -1px 0 ${subtitleSettings.outlineColor}`,
-                                }}
+                                className="text-sm font-semibold text-[#141A12]"
+                                style={{ fontFamily: font.previewCssFamily }}
                               >
-                                Word-perfect burned captions
+                                {font.label}
                               </span>
+                              {selected && (
+                                <Check className="w-3.5 h-3.5 text-[#2B74E4] shrink-0" />
+                              )}
                             </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Position, Size, Outline & Backdrop */}
-                      <div className="lg:col-span-8 space-y-4">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <div>
-                            <p className="text-xs font-medium text-[#141A12]/75 mb-2">
-                              Caption Position
+                            <p className="mt-0.5 text-[11px] text-[#141A12]/60">
+                              {font.assName} · {font.tagline}
                             </p>
-                            <div className="grid grid-cols-3 gap-1 rounded-xl border border-black/10 bg-white p-1">
-                              {(['bottom', 'middle', 'top'] as const).map((pos) => (
-                                <button
-                                  key={pos}
-                                  type="button"
-                                  onClick={() => updateSub({ position: pos })}
-                                  className={`min-h-[38px] rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
-                                    subtitleSettings.position === pos
-                                      ? 'bg-[#141A12] text-white'
-                                      : 'text-[#141A12]/65 hover:text-[#141A12]'
-                                  }`}
-                                >
-                                  {pos}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div>
-                            <p className="text-xs font-medium text-[#141A12]/75 mb-2">
-                              Text Size
-                            </p>
-                            <div className="grid grid-cols-3 gap-1 rounded-xl border border-black/10 bg-white p-1">
-                              {(['compact', 'standard', 'large'] as const).map((sz) => (
-                                <button
-                                  key={sz}
-                                  type="button"
-                                  onClick={() => updateSub({ size: sz })}
-                                  className={`min-h-[38px] rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
-                                    subtitleSettings.size === sz
-                                      ? 'bg-[#141A12] text-white'
-                                      : 'text-[#141A12]/65 hover:text-[#141A12]'
-                                  }`}
-                                >
-                                  {sz}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-black/[0.07]">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-medium text-[#141A12]/75">
-                              Outline:
-                            </span>
-                            {SUBTITLE_OUTLINE_PRESETS.map((ol) => (
-                              <button
-                                key={ol.hex}
-                                type="button"
-                                onClick={() => updateSub({ outlineColor: ol.hex })}
-                                title={`Outline ${ol.name}`}
-                                aria-label={`Outline color ${ol.name}`}
-                                className={`h-7 w-7 rounded-full border-2 cursor-pointer transition-transform ${
-                                  subtitleSettings.outlineColor === ol.hex
-                                    ? 'border-[#2B74E4] scale-110'
-                                    : 'border-black/20 hover:scale-105'
-                                }`}
-                                style={{ backgroundColor: ol.hex }}
-                              />
-                            ))}
-                          </div>
-
-                          <label className="inline-flex items-center gap-2.5 text-xs sm:text-sm font-medium text-[#141A12]/80 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={subtitleSettings.bgBox}
-                              onChange={(e) => updateSub({ bgBox: e.target.checked })}
-                              className="h-4 w-4 accent-[#141A12] rounded cursor-pointer"
-                            />
-                            <span>Caption Backdrop Box</span>
-                          </label>
-                        </div>
-                      </div>
+                          </button>
+                        );
+                      })}
                     </div>
-                  ),
-                },
-                {
-                  number: 3,
-                  active: true,
-                  title: 'Select Subtitle Colour and Font',
-                  description:
-                    'Your selected hex colour and font face are passed straight into FFmpeg ASS subtitle rendering.',
-                  content: (
-                    <div className="rounded-2xl border border-black/[0.08] bg-[#F8FAFC] p-4 sm:p-5 space-y-5">
-                      <div>
-                        <div className="flex items-center justify-between gap-2 mb-2.5">
-                          <span className="text-xs font-medium text-[#141A12]/75">
-                            Subtitle Text Colour
-                          </span>
-                          <span className="font-mono text-xs text-[#141A12]/70 tabular-nums">
-                            {subtitleSettings.textColor}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          {SUBTITLE_COLOR_PRESETS.map((preset) => {
-                            const selected =
-                              subtitleSettings.textColor.toUpperCase() === preset.hex;
-                            return (
-                              <button
-                                key={preset.hex}
-                                type="button"
-                                onClick={() => updateSub({ textColor: preset.hex })}
-                                title={preset.name}
-                                aria-label={`Subtitle color ${preset.name}`}
-                                className={`h-9 w-9 rounded-full border-2 flex items-center justify-center transition-transform cursor-pointer ${
-                                  selected
-                                    ? 'border-[#141A12] scale-110 shadow-sm'
-                                    : 'border-black/15 hover:scale-105'
-                                }`}
-                                style={{ backgroundColor: preset.hex }}
-                              >
-                                {selected && (
-                                  <Check
-                                    className={`w-3.5 h-3.5 ${
-                                      preset.hex === '#FFFFFF' || preset.hex === '#F4E6A1'
-                                        ? 'text-black'
-                                        : 'text-white'
-                                    }`}
-                                  />
-                                )}
-                              </button>
-                            );
-                          })}
 
-                          <label className="h-9 px-3 rounded-full border border-black/15 bg-white inline-flex items-center gap-2 text-xs font-medium text-[#141A12] cursor-pointer hover:border-black/35">
-                            <input
-                              type="color"
-                              value={subtitleSettings.textColor}
-                              onChange={(e) =>
-                                updateSub({ textColor: e.target.value.toUpperCase() })
-                              }
-                              aria-label="Custom subtitle hex color"
-                              className="h-5 w-5 bg-transparent border-0 cursor-pointer"
-                            />
-                            <span>Custom</span>
-                          </label>
-                        </div>
-                      </div>
-
-                      <div>
-                        <p className="text-xs font-medium text-[#141A12]/75 mb-2.5">
-                          Subtitle Font Face
-                        </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                          {VERIFIED_SUBTITLE_FONTS.map((font) => {
-                            const selected = subtitleSettings.fontFamily === font.id;
-                            return (
-                              <button
-                                key={font.id}
-                                type="button"
-                                onClick={() => updateSub({ fontFamily: font.id })}
-                                className={`text-left rounded-xl border px-3.5 py-2.5 transition-colors cursor-pointer ${
-                                  selected
-                                    ? 'border-[#141A12] bg-white shadow-sm'
-                                    : 'border-black/10 bg-white/75 hover:border-black/28'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <span
-                                    className="text-sm font-semibold text-[#141A12]"
-                                    style={{ fontFamily: font.previewCssFamily }}
-                                  >
-                                    {font.label}
-                                  </span>
-                                  {selected && (
-                                    <Check className="w-3.5 h-3.5 text-[#2B74E4] shrink-0" />
-                                  )}
-                                </div>
-                                <p className="mt-0.5 text-[11px] text-[#141A12]/60">
-                                  {font.assName} · {font.tagline}
-                                </p>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                    {/* Transparent Circular Font Page Arrow directly below Creator Mono grid */}
+                    <div className="mt-3.5 flex items-center justify-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          userSwitchedFontPageRef.current = true;
+                          setFontPage((prev) => (prev === 1 ? 2 : 1));
+                        }}
+                        aria-label={
+                          fontPage === 1
+                            ? 'Show Page 2 caption fonts'
+                            : 'Back to Page 1 caption fonts'
+                        }
+                        title={
+                          fontPage === 1
+                            ? 'More caption styles (Page 2)'
+                            : 'Back to studio styles (Page 1)'
+                        }
+                        className="h-9 w-9 rounded-full bg-transparent border border-black/20 hover:border-black/45 hover:bg-black/[0.04] flex items-center justify-center text-[#141A12] transition-colors cursor-pointer"
+                      >
+                        {fontPage === 1 ? (
+                          <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                        )}
+                      </button>
+                      <span className="text-xs text-[#141A12]/55">
+                        {fontPage === 1
+                          ? 'More caption fonts'
+                          : 'Back to core studio fonts'}
+                      </span>
                     </div>
-                  ),
-                },
-                {
-                  number: 4,
-                  active: true,
-                  title: 'Select Clip Settings',
-                  description:
-                    '9:16 subject tracking and burned captions remain permanently active across every generated Short.',
-                  content: (
-                    <button
-                      type="button"
-                      onClick={() => void handleGenerate()}
-                      disabled={
-                        isSubmitting || validatingVideo || (!hasUrl && !selectedVideo)
-                      }
-                      className="btn-clipthat-black text-sm shrink-0"
-                    >
-                      {isSubmitting ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>
-                            {uploadProgress !== null
-                              ? `Uploading (${uploadProgress}%)...`
-                              : 'Starting...'}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <Check className="w-4 h-4" aria-hidden="true" />
-                          <span>Generate Shorts</span>
-                        </>
-                      )}
-                    </button>
-                  ),
-                },
-              ]}
-            />
+                  </div>
+                </div>
+              </div>
+
+              {/* Generate Shorts Action directly below Creator Mono & Font Pagination */}
+              <div className="pt-1">
+                <button
+                  type="submit"
+                  onClick={() => void handleGenerate()}
+                  disabled={
+                    isSubmitting || validatingVideo || (!hasUrl && !selectedVideo)
+                  }
+                  className="btn-clipthat-black text-sm shrink-0"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>
+                        {uploadProgress !== null
+                          ? `Uploading (${uploadProgress}%)...`
+                          : 'Starting...'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" aria-hidden="true" />
+                      <span>Generate Shorts</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
           </section>
 
-          {/* How ClipThat Works & Tips (Box-Free Connected Numbered Design System) */}
+          {/* How ClipThat Works & Tips (Static Connected Numbered System without Black Scroll Loader) */}
           <section
             id="how-it-works"
             className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 pt-8 border-t border-black/[0.08]"
@@ -1158,7 +1249,6 @@ function DashboardContent() {
               </div>
 
               <ConnectedNumberedSteps
-                animateStepsOnScroll={true}
                 steps={[
                   {
                     number: 1,
@@ -1195,8 +1285,6 @@ function DashboardContent() {
                 </div>
 
                 <ConnectedNumberedSteps
-                  animateLinesOnScroll={true}
-                  animateStepsOnScroll={true}
                   steps={[
                     {
                       number: 1,
@@ -1269,13 +1357,13 @@ function DashboardContent() {
               <div className="mt-4 rounded-xl border border-black/[0.08] bg-[#F7F9FC] p-3.5 flex items-center justify-between text-xs">
                 <div>
                   <p className="text-[#141A12]/55">Required</p>
-                  <p className="font-mono text-sm font-semibold text-[#141A12] tabular-nums">
+                  <p className="text-sm font-semibold text-[#141A12] tabular-nums">
                     {insufficientModal.required} tokens
                   </p>
                 </div>
                 <div className="text-right">
                   <p className="text-[#141A12]/55">Available</p>
-                  <p className="font-mono text-sm font-semibold text-[#141A12] tabular-nums">
+                  <p className="text-sm font-semibold text-[#141A12] tabular-nums">
                     {insufficientModal.available} tokens
                   </p>
                 </div>

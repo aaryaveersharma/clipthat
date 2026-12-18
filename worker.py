@@ -134,7 +134,14 @@ VERIFIED_SUBTITLE_FONTS = {
     "Liberation Serif",
     "DejaVu Serif",
     "JetBrains Mono",
+    "Bebas Neue",
+    "Anton",
+    "Poppins",
+    "Barlow Condensed",
+    "Archivo Black",
+    "Bangers",
 }
+ARABIC_SUBTITLE_FONT = "Tajawal"
 
 SUBTITLE_FONT = (
     os.environ.get("SUBTITLE_FONT", "DejaVu Sans").strip()
@@ -926,6 +933,373 @@ def _segments_to_words(segments: Any, offset_sec: float = 0.0) -> List[Dict[str,
     return words
 
 
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_PERSO_ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
+_LATIN_ALPHA_RE = re.compile(r"[A-Za-z]")
+_URDU_EXCLUSIVE_CHARS = set("ٹڈڑپچژگککہںھ۔ے")
+_ARABIC_EXCLUSIVE_CHARS = set("ةىيك")
+_URDU_LEXICAL_TOKENS = {
+    "میں", "ہے", "ہیں", "نہیں", "کیا", "اور", "کا", "کی", "کے", "کو", "سے", "یہ", "وہ",
+    "بھی", "تو", "تھا", "تھی", "تھے", "کر", "کرنا", "کرو", "رہا", "رہی", "رہے", "ہو",
+    "ہوگا", "ہوگی", "اچھا", "بہت", "یار", "بھائی", "ہم", "تم", "آپ", "میرا", "میری",
+    "میرے", "اپنا", "اپنے", "اپنی", "والا", "والی", "والے", "لیکن", "اگر", "کیونکہ", "ابھی",
+    "آج", "کل", "سب", "کچھ", "کوئی", "لوگ", "بات", "کام", "وقت", "ویڈیو", "یوٹیوب", "گے",
+}
+_ARABIC_LEXICAL_TOKENS = {
+    "في", "من", "على", "هذا", "هذه", "التي", "الذي", "إن", "أن", "كان", "ليس", "مع",
+    "عن", "إلى", "هو", "هي", "نحن", "أنت", "هم", "كما", "لكن", "أو", "كل", "بعد",
+    "قبل", "بين", "جداً", "كيف", "لماذا", "ماذا", "هنا", "هناك", "الآن", "اليوم",
+}
+
+_DEVANAGARI_VOCAB: Dict[str, str] = {
+    "मैं": "main", "हूँ": "hoon", "हूं": "hoon", "है": "hai", "हैं": "hain", "हो": "ho",
+    "नहीं": "nahi", "ना": "na", "क्या": "kya", "क्यों": "kyun", "कैसे": "kaise",
+    "कब": "kab", "कहाँ": "kahan", "कहां": "kahan", "कौन": "kaun", "किस": "kis",
+    "और": "aur", "लेकिन": "lekin", "मगर": "magar", "अगर": "agar", "क्योंकि": "kyunki",
+    "इसलिए": "isliye", "तो": "toh", "भी": "bhi", "ही": "hi", "था": "tha", "थी": "thi",
+    "थे": "the", "होगा": "hoga", "होगी": "hogi", "होंगे": "honge", "करना": "karna",
+    "करते": "karte", "करता": "karta", "करती": "karti", "करो": "karo", "कर": "kar",
+    "किया": "kiya", "रहा": "raha", "रही": "rahi", "रहे": "rahe", "सकता": "sakta",
+    "सकते": "sakte", "सकती": "sakti", "चाहिए": "chahiye", "अच्छा": "accha",
+    "अच्छे": "acche", "अच्छी": "acchi", "बहुत": "bahut", "ज़्यादा": "zyada",
+    "ज्यादा": "zyada", "थोड़ा": "thoda", "अभी": "abhi", "आज": "aaj", "कल": "kal",
+    "सब": "sab", "सभी": "sabhi", "कुछ": "kuch", "कोई": "koi", "लोग": "log",
+    "दोस्त": "dost", "दोस्तों": "dosto", "भाई": "bhai", "यार": "yaar", "सर": "sir",
+    "गाइज़": "guys", "ये": "ye", "यह": "yeh", "वो": "wo", "वह": "woh", "इस": "is",
+    "उस": "us", "यहाँ": "yahan", "यहां": "yahan", "वहाँ": "wahan", "वहां": "wahan",
+    "हम": "hum", "तुम": "tum", "आप": "aap", "मेरा": "mera", "मेरी": "meri",
+    "मेरे": "mere", "तेरा": "tera", "उनका": "unka", "हमारा": "hamara", "अपना": "apna",
+    "अपने": "apne", "अपनी": "apni", "का": "ka", "की": "ki", "के": "ke", "को": "ko",
+    "से": "se", "पर": "par", "में": "mein", "तक": "tak", "वाला": "wala",
+    "वाली": "wali", "वाले": "wale", "साथ": "saath", "बात": "baat", "समय": "samay",
+    "काम": "kaam", "पैसा": "paisa", "पैसे": "paise", "जिंदगी": "zindagi",
+    "ज़िंदगी": "zindagi", "दुनिया": "duniya", "समझ": "samajh", "देखो": "dekho",
+    "सुनो": "suno", "बताओ": "batao", "पता": "pata", "मतलब": "matlab",
+    "शुरू": "shuru", "खत्म": "khatam", "पहले": "pehle", "बाद": "baad",
+    "अंदर": "andar", "बाहर": "bahar", "ऊपर": "oopar", "नीचे": "neeche",
+    "सही": "sahi", "गलत": "galat", "मुश्किल": "mushkil", "आसान": "aasan",
+    "जरूरी": "zaroori", "ज़रूरी": "zaroori", "कहानी": "kahani", "तरीका": "tareeka",
+    "फायदा": "faida", "नुकसान": "nuksan", "दिल": "dil", "दिमाग": "dimag",
+    "घर": "ghar", "नाम": "naam", "जवाब": "jawab", "सवाल": "sawal", "खुश": "khush",
+    "भारत": "bharat", "इंडिया": "India", "नमस्ते": "namaste", "धन्यवाद": "dhanyawad",
+    "शुक्रिया": "shukriya", "वीडियो": "video", "यूट्यूब": "YouTube", "शॉर्ट्स": "Shorts",
+    "चैनल": "channel", "सब्सक्राइब": "subscribe", "लाइक": "like", "कमेंट": "comment",
+    "शेयर": "share", "फॉलो": "follow", "मोबाइल": "mobile", "फोन": "phone",
+    "इंटरनेट": "internet", "ऑनलाइन": "online", "बिज़नेस": "business",
+    "बिजनेस": "business", "मार्केटिंग": "marketing", "प्रॉब्लम": "problem",
+    "सक्सेस": "success", "करियर": "career", "स्टूडेंट": "student",
+    "इम्पोर्टेन्ट": "important", "एक्चुअली": "actually", "बेसिकली": "basically",
+    "फाइनली": "finally", "स्पेशल": "special", "फैमिली": "family", "फ्रेंड": "friend",
+    "मनी": "money", "टाइम": "time", "लाइफ": "life", "वर्क": "work", "गेम": "game",
+    "गेमिंग": "gaming", "प्ले": "play", "स्टार्ट": "start", "स्टॉप": "stop",
+    "चेक": "check", "सपोर्ट": "support", "अपडेट": "update", "सिस्टम": "system",
+    "प्रोजेक्ट": "project", "क्वालिटी": "quality", "लेवल": "level", "टीम": "team",
+    "प्लेटफॉर्म": "platform", "कंटेंट": "content", "क्रिएटर": "creator",
+}
+
+_URDU_VOCAB: Dict[str, str] = {
+    "میں": "main", "ہوں": "hoon", "ہے": "hai", "ہیں": "hain", "ہو": "ho",
+    "نہیں": "nahi", "نہ": "na", "کیا": "kya", "کیوں": "kyun", "کیسے": "kaise",
+    "کب": "kab", "کہاں": "kahan", "کون": "kaun", "کس": "kis", "اور": "aur",
+    "لیکن": "lekin", "مگر": "magar", "اگر": "agar", "کیونکہ": "kyunki",
+    "اس": "is", "لیے": "liye", "اسلیے": "isliye", "تو": "toh", "بھی": "bhi",
+    "ہی": "hi", "تھا": "tha", "تھی": "thi", "تھے": "the", "ہوگا": "hoga",
+    "ہوگی": "hogi", "کرنا": "karna", "کرتے": "karte", "کرتا": "karta",
+    "کرتی": "karti", "کرو": "karo", "کر": "kar", "رہا": "raha", "رہی": "rahi",
+    "رہے": "rahe", "سکتا": "sakta", "سکتے": "sakte", "سکتی": "sakti",
+    "چاہیے": "chahiye", "اچھا": "accha", "اچھے": "acche", "اچھی": "acchi",
+    "بہت": "bahut", "زیادہ": "zyada", "تھوڑا": "thoda", "ابھی": "abhi",
+    "آج": "aaj", "کل": "kal", "سب": "sab", "کچھ": "kuch", "کوئی": "koi",
+    "لوگ": "log", "دوست": "dost", "بھائی": "bhai", "یار": "yaar", "سر": "sir",
+    "یہ": "yeh", "وہ": "woh", "یہاں": "yahan", "وہاں": "wahan", "ہم": "hum",
+    "تم": "tum", "آپ": "aap", "میرا": "mera", "میری": "meri", "میرے": "mere",
+    "تیرا": "tera", "ان": "in", "کا": "ka", "کی": "ki", "کے": "ke", "کو": "ko",
+    "سے": "se", "پر": "par", "تک": "tak", "اپنا": "apna", "اپنے": "apne",
+    "اپنی": "apni", "والا": "wala", "والی": "wali", "والے": "wale",
+    "ساتھ": "saath", "بات": "baat", "وقت": "waqt", "کام": "kaam",
+    "پیسہ": "paisa", "پیسے": "paise", "زندگی": "zindagi", "دنیا": "duniya",
+    "سمجھ": "samajh", "دیکھو": "dekho", "سنو": "suno", "بتاؤ": "batao",
+    "پتا": "pata", "مسئلہ": "masla", "مطلب": "matlab", "شروع": "shuru",
+    "ختم": "khatam", "پہلے": "pehle", "بعد": "baad", "اندر": "andar",
+    "باہر": "bahar", "اوپر": "oopar", "نیچے": "neeche", "صحیح": "sahi",
+    "غلط": "ghalat", "مشکل": "mushkil", "آسان": "aasan", "ضروری": "zaroori",
+    "حقیقت": "haqeeqat", "کہانی": "kahani", "طریقہ": "tareeqa",
+    "فائدہ": "faida", "نقصان": "nuksan", "دل": "dil", "دماغ": "dimag",
+    "آنکھ": "aankh", "ہاتھ": "haath", "گھر": "ghar", "شہر": "shehar",
+    "ملک": "mulk", "نام": "naam", "جواب": "jawab", "سوال": "sawal",
+    "خوش": "khush", "بھارت": "bharat", "پاکستان": "pakistan",
+    "انڈیا": "India", "شکریہ": "shukriya", "ویڈیو": "video",
+    "یوٹیوب": "YouTube", "چینل": "channel", "سبسکرائب": "subscribe",
+    "لائک": "like", "کمنٹ": "comment", "شیئر": "share", "فالو": "follow",
+    "گیم": "game", "گیمنگ": "gaming", "ٹائم": "time", "موبائل": "mobile",
+}
+
+_DEVA_CONSONANTS: Dict[str, str] = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
+    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh",
+    "ष": "sh", "स": "s", "ह": "h", "ळ": "l",
+    "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "ड़": "d", "ढ़": "dh", "फ़": "f",
+    "य़": "y",
+}
+_DEVA_VOWELS: Dict[str, str] = {
+    "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo",
+    "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "ऑ": "o", "ऍ": "e",
+}
+_DEVA_MATRAS: Dict[str, str] = {
+    "ा": "a", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri",
+    "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॉ": "o", "ॅ": "e",
+}
+_DEVA_DIGITS = str.maketrans("०१२३४५६७८९।", "0123456789.")
+
+_URDU_CONSONANTS: Dict[str, str] = {
+    "ب": "b", "پ": "p", "ت": "t", "ٹ": "t", "ث": "s", "ج": "j", "چ": "ch",
+    "ح": "h", "خ": "kh", "د": "d", "ڈ": "d", "ذ": "z", "ر": "r", "ڑ": "r",
+    "ز": "z", "ژ": "zh", "س": "s", "ش": "sh", "ص": "s", "ض": "z", "ط": "t",
+    "ظ": "z", "غ": "gh", "ف": "f", "ق": "q", "ک": "k", "ك": "k", "گ": "g",
+    "ل": "l", "م": "m", "ن": "n", "ں": "n", "ہ": "h", "ھ": "h", "ۃ": "h",
+    "ء": "", "ئ": "i", "ؤ": "o",
+}
+_URDU_ASPIRATED = {
+    "بھ": "bh", "پھ": "ph", "تھ": "th", "ٹھ": "th", "جھ": "jh", "چھ": "chh",
+    "دھ": "dh", "ڈھ": "dh", "ڑھ": "rh", "کھ": "kh", "گھ": "gh",
+}
+_URDU_PUNCT_TRANS = str.maketrans("،؟۔۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", ",?.01234567890123456789")
+
+
+def _split_token_punct(token: str) -> Tuple[str, str, str]:
+    m = re.match(r"^([^\w\u0600-\u06FF\u0900-\u097F]*)(.*?)([^\w\u0600-\u06FF\u0900-\u097F]*)$", token)
+    if not m:
+        return "", token, ""
+    return m.group(1), m.group(2), m.group(3)
+
+
+def _transliterate_devanagari_to_hinglish(token: str) -> str:
+    if not _DEVANAGARI_RE.search(token):
+        return token.translate(_DEVA_DIGITS)
+    prefix, core, suffix = _split_token_punct(token.translate(_DEVA_DIGITS))
+    if not core:
+        return prefix + suffix
+    if core in _DEVANAGARI_VOCAB:
+        return f"{prefix}{_DEVANAGARI_VOCAB[core]}{suffix}"
+
+    out: List[str] = []
+    i = 0
+    n = len(core)
+    while i < n:
+        ch = core[i]
+        # Handle Nukta pairs like ज़, फ़, क़, ख़, ग़, ड़, ढ़
+        pair = core[i : i + 2] if i + 1 < n and core[i + 1] == "़" else None
+        if pair and pair in _DEVA_CONSONANTS:
+            base = _DEVA_CONSONANTS[pair]
+            i += 2
+        elif ch in _DEVA_CONSONANTS:
+            base = _DEVA_CONSONANTS[ch]
+            i += 1
+        elif ch in _DEVA_VOWELS:
+            out.append(_DEVA_VOWELS[ch])
+            i += 1
+            continue
+        elif ch in ("ं", "ँ"):
+            out.append("n")
+            i += 1
+            continue
+        elif ch == "ः":
+            out.append("h")
+            i += 1
+            continue
+        elif ch in _DEVA_MATRAS:
+            out.append(_DEVA_MATRAS[ch])
+            i += 1
+            continue
+        elif ch == "्":
+            i += 1
+            continue
+        else:
+            out.append(ch)
+            i += 1
+            continue
+
+        # Consonant matched: inspect following sign
+        if i < n and core[i] == "्":
+            out.append(base)
+            i += 1
+        elif i < n and core[i] in _DEVA_MATRAS:
+            out.append(base + _DEVA_MATRAS[core[i]])
+            i += 1
+        else:
+            # Schwa deletion on word-final bare consonant (unless single consonant or cluster ending in y/r/v)
+            at_end = i == n or (i == n - 1 and core[i] in ("ं", "ँ"))
+            if at_end and out:
+                out.append(base)
+            else:
+                out.append(base + "a")
+
+    roman = "".join(out)
+    roman = re.sub(r"aa+$", "a", roman)
+    return f"{prefix}{roman}{suffix}"
+
+
+def _transliterate_urdu_to_roman(token: str) -> str:
+    clean_tok = token.translate(_URDU_PUNCT_TRANS)
+    if not _PERSO_ARABIC_RE.search(clean_tok):
+        return clean_tok
+    prefix, core, suffix = _split_token_punct(clean_tok)
+    if not core:
+        return prefix + suffix
+    if core in _URDU_VOCAB:
+        return f"{prefix}{_URDU_VOCAB[core]}{suffix}"
+
+    # Strip Arabic diacritics before phonetic transliteration
+    stripped = re.sub(r"[\u064B-\u065F\u0670]", "", core)
+    if stripped in _URDU_VOCAB:
+        return f"{prefix}{_URDU_VOCAB[stripped]}{suffix}"
+
+    out: List[str] = []
+    i = 0
+    n = len(stripped)
+    while i < n:
+        pair = stripped[i : i + 2]
+        if pair in _URDU_ASPIRATED:
+            out.append(_URDU_ASPIRATED[pair])
+            i += 2
+            continue
+        ch = stripped[i]
+        if ch in ("ا", "أ", "إ"):
+            if i == 0:
+                out.append("a")
+            else:
+                out.append("a")
+            i += 1
+        elif ch == "آ":
+            out.append("aa")
+            i += 1
+        elif ch == "و":
+            out.append("w" if i == 0 else ("o" if i == n - 1 else "oo"))
+            i += 1
+        elif ch in ("ی", "ي"):
+            out.append("y" if i == 0 else ("i" if i == n - 1 else "ee"))
+            i += 1
+        elif ch == "ے":
+            out.append("e")
+            i += 1
+        elif ch == "ع":
+            if i == 0:
+                out.append("a")
+            i += 1
+        elif ch in _URDU_CONSONANTS:
+            c_rom = _URDU_CONSONANTS[ch]
+            out.append(c_rom)
+            # Insert natural short vowel 'a' between consecutive Urdu consonants without vowel letters
+            if (
+                c_rom
+                and i + 1 < n
+                and stripped[i + 1] in _URDU_CONSONANTS
+                and stripped[i + 1] not in ("ں", "ھ")
+                and (not out or out[-1] not in ("a", "e", "i", "o", "u"))
+            ):
+                if i < n - 1 and stripped[i + 1] != " ":
+                    out.append("a")
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+
+    roman = "".join(out)
+    roman = re.sub(r"([aeiou])\1{2,}", r"\1\1", roman)
+    return f"{prefix}{roman}{suffix}"
+
+
+def _inspect_script_counts(words: List[Dict[str, Any]]) -> Dict[str, int]:
+    joined = " ".join(str(w.get("word", "")) for w in words)
+    return {
+        "latin": len(_LATIN_ALPHA_RE.findall(joined)),
+        "devanagari": len(_DEVANAGARI_RE.findall(joined)),
+        "perso_arabic": len(_PERSO_ARABIC_RE.findall(joined)),
+        "urdu_exclusive": sum(1 for ch in joined if ch in _URDU_EXCLUSIVE_CHARS),
+        "arabic_exclusive": sum(1 for ch in joined if ch in _ARABIC_EXCLUSIVE_CHARS),
+    }
+
+
+def _resolve_spoken_language(
+    whisper_lang: Optional[str],
+    whisper_prob: Optional[float],
+    words: List[Dict[str, Any]],
+) -> str:
+    """
+    Resolve spoken language accurately from Whisper metadata + transcript script/lexical cues
+    without running any extra Whisper pass or paid external speech API.
+    """
+    lang_code = (whisper_lang or "").strip().lower()
+    prob = float(whisper_prob) if whisper_prob is not None else 0.5
+    counts = _inspect_script_counts(words)
+    tokens = [re.sub(r"^[،؟۔.,?!\"'()]+|[،؟۔.,?!\"'()]+$", "", str(w.get("word", ""))) for w in words]
+    urdu_hits = sum(1 for t in tokens if t in _URDU_LEXICAL_TOKENS)
+    arabic_hits = sum(1 for t in tokens if t in _ARABIC_LEXICAL_TOKENS or t.startswith("ال") or t.endswith("ة"))
+
+    if counts["devanagari"] > 0:
+        return "hi"
+
+    if counts["perso_arabic"] > 0:
+        urdu_score = counts["urdu_exclusive"] * 2 + urdu_hits * 2
+        arabic_score = counts["arabic_exclusive"] + arabic_hits * 2
+        if urdu_score > arabic_score or (lang_code in {"ur", "hi", "sd", "pa"} and urdu_score >= arabic_score):
+            return "ur" if lang_code == "ur" or counts["urdu_exclusive"] >= 2 else "hi"
+        if arabic_score > 0 or (lang_code == "ar" and prob >= 0.72 and urdu_score == 0):
+            return "ar"
+        return "ur" if prob < 0.72 else (lang_code or "ar")
+
+    if lang_code in {"hi", "ur", "ar", "en"}:
+        return lang_code
+    return lang_code or "en"
+
+
+def _normalize_clip_words_for_language(
+    clip_words: List[Dict[str, Any]],
+    resolved_lang: str,
+) -> List[Dict[str, Any]]:
+    """
+    Produce natural display captions matching ClipThat language policy while preserving 1-to-1
+    word timestamps:
+      - 'hi' / 'ur': Hinglish / Roman-Urdu (transliterate Devanagari & Perso-Arabic; preserve English words)
+      - 'ar': Preserve genuine Arabic script strictly
+      - 'en' / other: Preserve text cleanly (and transliterate stray Devanagari in code-switched Hinglish)
+    """
+    if not clip_words:
+        return []
+    out: List[Dict[str, Any]] = []
+    for w in clip_words:
+        raw = str(w.get("word", "")).strip()
+        if not raw:
+            continue
+        if resolved_lang == "ar":
+            norm_word = raw
+        elif resolved_lang in {"hi", "ur"}:
+            if _DEVANAGARI_RE.search(raw):
+                norm_word = _transliterate_devanagari_to_hinglish(raw)
+            elif _PERSO_ARABIC_RE.search(raw):
+                norm_word = _transliterate_urdu_to_roman(raw)
+            else:
+                norm_word = raw
+        else:
+            if _DEVANAGARI_RE.search(raw):
+                norm_word = _transliterate_devanagari_to_hinglish(raw)
+            else:
+                norm_word = raw
+        if norm_word:
+            out.append(
+                {
+                    "word": norm_word,
+                    "start": float(w["start"]),
+                    "end": float(w["end"]),
+                }
+            )
+    return out
+
+
 def _transcribe_single_pass_short(video_path: str) -> tuple[List[Dict[str, Any]], Optional[str]]:
     cost_tracker.check_limits("before_short_transcribe")
     cost_tracker.record_whisper(is_discovery=False)
@@ -944,8 +1318,20 @@ def _transcribe_single_pass_short(video_path: str) -> tuple[List[Dict[str, Any]]
             compression_ratio_threshold=2.8,
             condition_on_previous_text=False,
         )
-        lang = getattr(info, "language", None)
-        return _segments_to_words(segments, offset_sec=0.0), lang
+        raw_words = _segments_to_words(segments, offset_sec=0.0)
+        raw_lang = getattr(info, "language", None)
+        lang_prob = getattr(info, "language_probability", None)
+        resolved_lang = _resolve_spoken_language(raw_lang, lang_prob, raw_words)
+        normalized = _normalize_clip_words_for_language(raw_words, resolved_lang)
+        logger.info(
+            "[LANGUAGE] job=%s mode=short detected=%s prob=%.2f resolved=%s scripts=%s",
+            JOB_ID,
+            raw_lang or "unknown",
+            float(lang_prob or 0.0),
+            resolved_lang,
+            json.dumps(_inspect_script_counts(raw_words)),
+        )
+        return normalized, resolved_lang
     finally:
         del model
         gc.collect()
@@ -984,7 +1370,9 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> tuple[L
 
     tiny_model = _load_whisper_model("tiny")
     words: List[Dict[str, Any]] = []
-    detected_lang: Optional[str] = None
+    locked_hint: Optional[str] = None
+    last_lang: Optional[str] = None
+    last_prob: float = 0.0
     scan_start = time.monotonic()
 
     try:
@@ -992,7 +1380,7 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> tuple[L
             cost_tracker.check_limits("during_discovery_scan")
             segments, info = tiny_model.transcribe(
                 audio_wav,
-                language=detected_lang,
+                language=locked_hint,
                 word_timestamps=False,
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 500},
@@ -1001,9 +1389,7 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> tuple[L
                 compression_ratio_threshold=2.8,
                 condition_on_previous_text=False,
             )
-            if not detected_lang:
-                detected_lang = getattr(info, "language", None)
-
+            slice_words: List[Dict[str, Any]] = []
             for seg in segments:
                 text = (seg.text or "").strip()
                 if text:
@@ -1012,7 +1398,7 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> tuple[L
                     e_t = max(s_t + 0.2, float(seg.end) + offset_s)
                     step = (e_t - s_t) / max(1, len(parts))
                     for idx, token in enumerate(parts):
-                        words.append(
+                        slice_words.append(
                             {
                                 "word": token,
                                 "start": round(s_t + idx * step, 3),
@@ -1021,10 +1407,21 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> tuple[L
                         )
 
                 elapsed_scan = time.monotonic() - scan_start
-                if elapsed_scan >= HARD_DISCOVERY_BUDGET_SEC and len(words) >= MIN_SPEECH_WORDS:
+                if elapsed_scan >= HARD_DISCOVERY_BUDGET_SEC and len(words) + len(slice_words) >= MIN_SPEECH_WORDS:
                     break
                 if elapsed_scan >= MAX_DISCOVERY_SAFETY_SEC:
                     break
+
+            words.extend(slice_words)
+            cand_lang = getattr(info, "language", None)
+            cand_prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+            if cand_lang and cand_prob >= last_prob:
+                last_lang = cand_lang
+                last_prob = cand_prob
+            # Only lock language hint when slice speech is substantial and confidence is high
+            if not locked_hint and cand_lang and len(slice_words) >= 12 and cand_prob >= 0.80:
+                if cand_lang not in {"ar", "sd"} or cand_prob >= 0.88:
+                    locked_hint = cand_lang
 
             pct = min(99, int(((s_idx + 1) / max(1, len(slice_paths))) * 100))
             _update_state(
@@ -1033,12 +1430,6 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> tuple[L
             )
             elapsed_scan = time.monotonic() - scan_start
             if (elapsed_scan >= HARD_DISCOVERY_BUDGET_SEC and len(words) >= MIN_SPEECH_WORDS) or elapsed_scan >= MAX_DISCOVERY_SAFETY_SEC:
-                logger.info(
-                    "Discovery scan finished in %.1fs with %d words (lang=%s); advancing.",
-                    elapsed_scan,
-                    len(words),
-                    detected_lang or "auto",
-                )
                 break
     finally:
         del tiny_model
@@ -1050,7 +1441,17 @@ def _discover_hooks_fast_tiny(video_path: str, total_duration: float) -> tuple[L
                 except OSError:
                     pass
 
-    return words, detected_lang
+    resolved_lang = _resolve_spoken_language(last_lang, last_prob, words)
+    normalized_words = _normalize_clip_words_for_language(words, resolved_lang)
+    logger.info(
+        "[LANGUAGE] job=%s mode=discovery detected=%s prob=%.2f resolved=%s words=%d",
+        JOB_ID,
+        last_lang or "auto",
+        last_prob,
+        resolved_lang,
+        len(normalized_words),
+    )
+    return normalized_words, resolved_lang
 
 
 def _transcribe_selected_clips(
@@ -1079,7 +1480,8 @@ def _transcribe_selected_clips(
 
     model = _consume_preloaded_base_model()
     words_by_clip: Dict[int, List[Dict[str, Any]]] = {}
-    lang_hint = detected_language
+    # Never lock uncertain Arabic/Urdu discovery guess on higher-accuracy 'base' pass; let 'base' verify!
+    lang_hint = detected_language if detected_language not in {None, "", "ar", "ur"} else None
 
     try:
         for idx, start_s, end_s, clip_wav in prepped:
@@ -1097,8 +1499,8 @@ def _transcribe_selected_clips(
                     compression_ratio_threshold=2.8,
                     condition_on_previous_text=False,
                 )
-                if not lang_hint:
-                    lang_hint = getattr(info, "language", None)
+                clip_raw_lang = getattr(info, "language", None) or lang_hint or detected_language
+                clip_prob = getattr(info, "language_probability", None)
                 clip_words = _segments_to_words(segments, offset_sec=start_s)
                 if not clip_words:
                     clip_words = [
@@ -1106,7 +1508,20 @@ def _transcribe_selected_clips(
                         for w in fallback_words
                         if w["end"] >= start_s and w["start"] <= end_s
                     ]
-                words_by_clip[idx] = clip_words
+                resolved_clip_lang = _resolve_spoken_language(clip_raw_lang, clip_prob, clip_words)
+                normalized_clip_words = _normalize_clip_words_for_language(clip_words, resolved_clip_lang)
+                logger.info(
+                    "[LANGUAGE] job=%s clip=%d detected=%s prob=%.2f resolved=%s words=%d",
+                    JOB_ID,
+                    idx,
+                    clip_raw_lang or "unknown",
+                    float(clip_prob or 0.0),
+                    resolved_clip_lang,
+                    len(normalized_clip_words),
+                )
+                if not lang_hint and clip_prob and float(clip_prob) >= 0.85 and resolved_clip_lang not in {"ur"}:
+                    lang_hint = resolved_clip_lang
+                words_by_clip[idx] = normalized_clip_words
             finally:
                 if os.path.exists(clip_wav):
                     try:
@@ -1653,7 +2068,11 @@ def _write_ass_subtitles(
     if not clip_words:
         return False
 
-    chosen_font = subtitle_font if subtitle_font in VERIFIED_SUBTITLE_FONTS else SUBTITLE_FONT
+    joined_sample = " ".join(str(w.get("word", "")) for w in clip_words)
+    if _PERSO_ARABIC_RE.search(joined_sample):
+        chosen_font = ARABIC_SUBTITLE_FONT
+    else:
+        chosen_font = subtitle_font if subtitle_font in VERIFIED_SUBTITLE_FONTS else SUBTITLE_FONT
     primary_ass = _hex_to_ass_bgr(subtitle_color or SUBTITLE_COLOR, "&H00FFFFFF")
     outline_ass = _hex_to_ass_bgr(outline_color or SUBTITLE_OUTLINE_COLOR, "&H00000000")
     pos = (position or SUBTITLE_POSITION).lower()
@@ -1778,53 +2197,299 @@ def _build_piecewise_crop_x_expr(samples: List[Tuple[float, float]], crop_w: int
     return f"clip({expr},0,iw-{crop_w})"
 
 
+def _compute_adaptive_landscape_crop_width(
+    src_w: int,
+    src_h: int,
+    med_face_w_norm: float,
+    med_face_h_norm: float,
+    max_horiz_spread_norm: float,
+    wide_presentation_mode: bool = False,
+) -> int:
+    """
+    Choose an adaptive horizontal crop width that prevents hyper-zooming on horizontal sources
+    and automatically widens to preserve dual speakers, close-ups, or screen/presentation content.
+    """
+    if wide_presentation_mode or max_horiz_spread_norm > 0.28 or med_face_h_norm >= 0.48:
+        return src_w - (src_w % 2)
+    if med_face_h_norm >= 0.34 or med_face_w_norm >= 0.22:
+        target_w = int(round(max(src_h * 1.28, src_w * 0.76)))
+    elif med_face_h_norm > 0.0:
+        # Balanced ~4:5 / 1:1 crop preserves head, shoulders & gestures without extreme zoom
+        target_w = int(round(max(src_h * 0.92, src_w * 0.56)))
+    else:
+        # Unknown/no faces detected -> keep wide enough to avoid cropping slides or subjects
+        target_w = src_w
+    target_w = min(src_w, max(int(round(src_h * 0.75)), target_w))
+    if target_w % 2 != 0:
+        target_w = max(2, target_w - 1)
+    return min(src_w - (src_w % 2), target_w)
+
+
+def _stabilize_shot_anchors(
+    anchors: List[Tuple[float, Optional[float], bool]],
+    deadzone: float = 0.055,
+) -> List[float]:
+    """
+    Shot-aware stabilizer:
+      - Splits stabilization cleanly at scene cuts so camera cuts switch cleanly.
+      - Rejects single-frame outlier spikes.
+      - Locks stationary speakers to the shot median to eliminate jitter.
+      - Applies deadzone + bidirectional EMA only when real movement occurs within a shot.
+    """
+    if not anchors:
+        return []
+
+    shots: List[List[Tuple[int, Optional[float]]]] = []
+    current_shot: List[Tuple[int, Optional[float]]] = []
+    for idx, (_, cx, is_cut) in enumerate(anchors):
+        if is_cut and current_shot:
+            shots.append(current_shot)
+            current_shot = []
+        current_shot.append((idx, cx))
+    if current_shot:
+        shots.append(current_shot)
+
+    out = [0.5] * len(anchors)
+    for shot in shots:
+        cleaned: List[Optional[float]] = [cx for _, cx in shot]
+        # Reject isolated 1-frame outlier jumps inside the same shot
+        for i in range(1, len(cleaned) - 1):
+            prev_v, cur_v, next_v = cleaned[i - 1], cleaned[i], cleaned[i + 1]
+            if prev_v is not None and cur_v is not None and next_v is not None:
+                if abs(cur_v - prev_v) > 0.24 and abs(cur_v - next_v) > 0.24 and abs(prev_v - next_v) <= 0.14:
+                    cleaned[i] = None
+
+        known = [(i, v) for i, v in enumerate(cleaned) if v is not None]
+        if not known:
+            for global_idx, _ in shot:
+                out[global_idx] = 0.5
+            continue
+
+        filled: List[float] = []
+        for i in range(len(cleaned)):
+            val = cleaned[i]
+            if val is not None:
+                filled.append(val)
+                continue
+            prev_k = [k for k in known if k[0] < i]
+            next_k = [k for k in known if k[0] > i]
+            if prev_k and next_k:
+                i0, c0 = prev_k[-1]
+                i1, c1 = next_k[0]
+                alpha = (i - i0) / max(1, i1 - i0)
+                filled.append(c0 + (c1 - c0) * alpha)
+            elif prev_k:
+                filled.append(prev_k[-1][1])
+            else:
+                filled.append(next_k[0][1])
+
+        sorted_known = sorted(v for _, v in known)
+        median_cx = sorted_known[len(sorted_known) // 2]
+        spread = max(filled) - min(filled)
+        if spread <= deadzone * 1.6:
+            smoothed = [median_cx] * len(filled)
+        else:
+            smoothed = [filled[0]]
+            for c in filled[1:]:
+                prev = smoothed[-1]
+                if abs(c - prev) < deadzone:
+                    smoothed.append(prev)
+                else:
+                    smoothed.append(prev * 0.68 + c * 0.32)
+            for i in range(len(smoothed) - 2, -1, -1):
+                smoothed[i] = smoothed[i] * 0.72 + smoothed[i + 1] * 0.28
+
+        for (global_idx, _), s_val in zip(shot, smoothed):
+            out[global_idx] = max(0.05, min(0.95, s_val))
+
+    return out
+
+
+def _detect_gaming_facecam_layout(
+    frames_gray: List[Any],
+    faces_per_frame: List[List[Tuple[float, float, float, float]]],
+    proc_w: int,
+    proc_h: int,
+    cv2: Any,
+    np: Any,
+) -> Optional[Dict[str, Any]]:
+    """
+    Strictly detect gaming / reaction videos that embed a small streamer facecam PiP in one corner
+    over active full-screen gameplay. Explicitly rejects talking-head, interview, or split-screen clips.
+    """
+    if len(frames_gray) < 3:
+        return None
+
+    center_face_frames = 0
+    total_face_frames = 0
+    large_face_frames = 0
+    dual_speaker_frames = 0
+    corner_hits: Dict[str, List[Tuple[float, float, float, float]]] = {
+        "TL": [], "TR": [], "BL": [], "BR": []
+    }
+
+    for f_faces in faces_per_frame:
+        if not f_faces:
+            continue
+        total_face_frames += 1
+        # Check for dual horizontally separated faces (podcast/split-screen -> reject gaming PiP)
+        if len(f_faces) >= 2:
+            cxs = [fx + fw * 0.5 for fx, _, fw, _ in f_faces]
+            if max(cxs) - min(cxs) > 0.28:
+                dual_speaker_frames += 1
+
+        for (fx, fy, fw, fh) in f_faces:
+            cx = fx + fw * 0.5
+            cy = fy + fh * 0.5
+            if fw > 0.23 or fh > 0.38:
+                large_face_frames += 1
+                break
+            if 0.34 <= cx <= 0.66 and 0.16 <= cy <= 0.84:
+                center_face_frames += 1
+            elif cx < 0.35 and cy < 0.44:
+                corner_hits["TL"].append((fx, fy, fw, fh))
+            elif cx > 0.65 and cy < 0.44:
+                corner_hits["TR"].append((fx, fy, fw, fh))
+            elif cx < 0.35 and cy > 0.56:
+                corner_hits["BL"].append((fx, fy, fw, fh))
+            elif cx > 0.65 and cy > 0.56:
+                corner_hits["BR"].append((fx, fy, fw, fh))
+
+    if total_face_frames == 0:
+        return None
+    if large_face_frames > max(1, int(total_face_frames * 0.20)):
+        return None
+    if dual_speaker_frames > max(1, int(total_face_frames * 0.20)):
+        return None
+    if center_face_frames > max(1, int(total_face_frames * 0.22)):
+        return None
+
+    best_corner, best_boxes = max(corner_hits.items(), key=lambda kv: len(kv[1]))
+    min_required = max(3, int(len(frames_gray) * 0.40))
+    if len(best_boxes) < min_required:
+        return None
+
+    cxs = [b[0] + b[2] * 0.5 for b in best_boxes]
+    cys = [b[1] + b[3] * 0.5 for b in best_boxes]
+    if float(np.std(cxs)) > 0.08 or float(np.std(cys)) > 0.08:
+        return None
+
+    med_fx = float(np.median([b[0] for b in best_boxes]))
+    med_fy = float(np.median([b[1] for b in best_boxes]))
+    med_fw = float(np.median([b[2] for b in best_boxes]))
+    med_fh = float(np.median([b[3] for b in best_boxes]))
+
+    cam_w_norm = max(0.22, min(0.34, med_fw * 2.55))
+    cam_h_norm = max(0.22, min(0.38, med_fh * 2.35))
+    cam_x_norm = 0.0 if best_corner in ("TL", "BL") else max(0.0, 1.0 - cam_w_norm)
+    cam_y_norm = 0.0 if best_corner in ("TL", "TR") else max(0.0, 1.0 - cam_h_norm)
+
+    # Refine anchoring if face sits slightly inset from exact screen edge
+    if best_corner in ("TL", "BL") and med_fx > 0.08:
+        cam_x_norm = max(0.0, min(0.14, med_fx - cam_w_norm * 0.28))
+    elif best_corner in ("TR", "BR") and (med_fx + med_fw) < 0.92:
+        cam_x_norm = max(0.55, min(1.0 - cam_w_norm, med_fx + med_fw + cam_w_norm * 0.28 - cam_w_norm))
+
+    # Measure gameplay activity & rectangular border edges outside the corner webcam box
+    x0 = max(0, min(proc_w - 1, int(round(cam_x_norm * proc_w))))
+    y0 = max(0, min(proc_h - 1, int(round(cam_y_norm * proc_h))))
+    x1 = max(x0 + 1, min(proc_w, int(round((cam_x_norm + cam_w_norm) * proc_w))))
+    y1 = max(y0 + 1, min(proc_h, int(round((cam_y_norm + cam_h_norm) * proc_h))))
+
+    outside_mask = np.ones((proc_h, proc_w), dtype=bool)
+    outside_mask[y0:y1, x0:x1] = False
+
+    motion_diffs: List[float] = []
+    edge_scores: List[float] = []
+    border_scores: List[float] = []
+    inner_x = x1 if best_corner in ("TL", "BL") else x0
+    inner_y = y1 if best_corner in ("TL", "TR") else y0
+
+    for idx, g in enumerate(frames_gray[:14]):
+        gx = cv2.Sobel(g, cv2.CV_16S, 1, 0, ksize=3)
+        gy = cv2.Sobel(g, cv2.CV_16S, 0, 1, ksize=3)
+        abs_gx = np.abs(gx)
+        abs_gy = np.abs(gy)
+        edge_scores.append(float(np.mean(abs_gx[outside_mask] + abs_gy[outside_mask])))
+
+        bx0, bx1 = max(0, inner_x - 8), min(proc_w, inner_x + 8)
+        by0, by1 = max(0, inner_y - 8), min(proc_h, inner_y + 8)
+        v_band = float(np.max(np.mean(abs_gx[y0:y1, bx0:bx1], axis=0))) if bx1 > bx0 and y1 > y0 else 0.0
+        h_band = float(np.max(np.mean(abs_gy[by0:by1, x0:x1], axis=1))) if by1 > by0 and x1 > x0 else 0.0
+        border_scores.append((v_band + h_band) * 0.5)
+
+        if idx > 0:
+            diff = cv2.absdiff(g, frames_gray[idx - 1])
+            motion_diffs.append(float(np.mean(diff[outside_mask])))
+
+    avg_outside_motion = float(np.mean(motion_diffs)) if motion_diffs else 0.0
+    avg_outside_edges = float(np.mean(edge_scores)) if edge_scores else 0.0
+    avg_border_strength = float(np.mean(border_scores)) if border_scores else 0.0
+
+    # Require active non-static background/gameplay AND either clear PiP border or HUD edge richness
+    if avg_outside_motion < 2.2 or avg_outside_edges < 6.0:
+        return None
+    if avg_border_strength < 14.0 and avg_outside_motion < 5.0:
+        return None
+
+    return {
+        "corner": best_corner,
+        "cam_x_norm": round(cam_x_norm, 4),
+        "cam_y_norm": round(cam_y_norm, 4),
+        "cam_w_norm": round(cam_w_norm, 4),
+        "cam_h_norm": round(cam_h_norm, 4),
+        "corner_hits": len(best_boxes),
+        "border_strength": round(avg_border_strength, 1),
+        "outside_motion": round(avg_outside_motion, 2),
+    }
+
+
 def _compute_subject_tracking_crop(
     source_path: str,
     start_sec: float,
     end_sec: float,
     src_dims: Optional[Tuple[int, int]] = None,
-) -> tuple[str, Dict[str, Any]]:
+) -> tuple[str, bool, Dict[str, Any]]:
     """
-    Ultra-fast single-pass FFmpeg raw grayscale subject tracker (haar face + motion centroid fallback)
-    followed by native-resolution crop BEFORE scaling to 1080x1920 for 3x+ render & tracking speed.
+    Adaptive framing & stabilized subject tracking:
+      - Detects Gaming + Corner Facecam PiP strictly and builds 1080x1920 top-facecam + full-gameplay split.
+      - Uses adaptive crop width + clean black letterboxing instead of extreme 608x1080 hyper-zoom.
+      - Uses scene-cut MAD reset, upper/mid face priority, hysteresis, outlier rejection, and deadzone hold.
+    Returns (filter_spec, is_filter_complex, track_info).
     """
     try:
         src_w, src_h = src_dims if src_dims else _probe_video_dimensions(source_path)
     except Exception:
-        return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", {
+        return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", False, {
             "mode": "center_fallback",
             "reason": "probe_failed",
         }
 
     # Vertical/narrow source already fits 9:16 cleanly with simple center crop
     if src_w * 1920 <= src_h * 1080:
-        return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", {
+        return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", False, {
             "mode": "portrait_native",
         }
 
-    # Compute 9:16 crop width at NATIVE source height (crop before upscale saves >65% pixel scaling work!)
-    crop_w = int(round(src_h * 1080.0 / 1920.0))
-    if crop_w % 2 != 0:
-        crop_w += 1
-    crop_w = min(src_w, max(2, crop_w))
     even_src_h = src_h - (src_h % 2)
-    max_crop_x = float(max(0, src_w - crop_w))
-    center_crop_x = max_crop_x / 2.0
+    even_src_w = src_w - (src_w % 2)
 
-    if not SUBJECT_TRACKING or max_crop_x < 12:
+    if not SUBJECT_TRACKING:
         return (
-            f"crop={crop_w}:{even_src_h}:x={(src_w - crop_w) // 2}:y=0,scale=1080:1920:flags=bilinear",
-            {"mode": "center_disabled"},
+            "scale=1080:1920:force_original_aspect_ratio=decrease:flags=bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black",
+            False,
+            {"mode": "adaptive_letterbox_tracking_disabled"},
         )
 
     try:
         import cv2
         import numpy as np
     except Exception as exc:
-        logger.warning("OpenCV not installed; falling back to center crop (%s)", exc)
+        logger.warning("OpenCV not installed; falling back to adaptive letterbox (%s)", exc)
         return (
-            f"crop={crop_w}:{even_src_h}:x={(src_w - crop_w) // 2}:y=0,scale=1080:1920:flags=bilinear",
-            {"mode": "center_no_cv2"},
+            "scale=1080:1920:force_original_aspect_ratio=decrease:flags=bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black",
+            False,
+            {"mode": "adaptive_letterbox_no_cv2"},
         )
 
     clip_dur = max(1.0, end_sec - start_sec)
@@ -1851,12 +2516,6 @@ def _compute_subject_tracking_crop(
     proc_w = 240
     proc_h = max(2, (int(round(src_h * (proc_w / max(1, src_w)))) // 2) * 2)
     frame_size = proc_w * proc_h
-
-    raw_anchors: List[Tuple[float, Optional[float]]] = []
-    prev_small_gray: Any = None
-    prev_cx: float = 0.5
-    face_hits = 0
-    motion_hits = 0
 
     ff_cmd = [
         "ffmpeg",
@@ -1885,42 +2544,88 @@ def _compute_subject_tracking_crop(
     raw_bytes = ff_proc.stdout if ff_proc.returncode == 0 and ff_proc.stdout else b""
     num_frames = len(raw_bytes) // frame_size if frame_size > 0 else 0
 
+    frames_gray: List[Any] = []
+    faces_per_frame: List[List[Tuple[float, float, float, float]]] = []
+    raw_anchors: List[Tuple[float, Optional[float], bool]] = []
+    prev_small_gray: Any = None
+    prev_cx: float = 0.5
+    face_hits = 0
+    motion_hits = 0
+    face_ws: List[float] = []
+    face_hs: List[float] = []
+    horiz_spreads: List[float] = []
+    scene_cuts = 0
+
     for f_idx in range(num_frames):
         rel_t = f_idx * sample_interval
         chunk = raw_bytes[f_idx * frame_size : (f_idx + 1) * frame_size]
         gray = np.frombuffer(chunk, dtype=np.uint8).reshape((proc_h, proc_w))
+        frames_gray.append(gray)
         eq_gray = cv2.equalizeHist(gray)
 
+        is_scene_cut = False
+        if prev_small_gray is not None:
+            luma_mad = float(np.mean(np.abs(gray.astype(np.int16) - prev_small_gray.astype(np.int16))))
+            if luma_mad >= 28.0:
+                is_scene_cut = True
+                prev_cx = 0.5
+                scene_cuts += 1
+
+        frame_boxes: List[Tuple[float, float, float, float]] = []
         candidates: List[Tuple[float, float]] = []
         if frontal is not None and not frontal.empty():
             faces = frontal.detectMultiScale(
-                eq_gray, scaleFactor=1.18, minNeighbors=3, minSize=(18, 18)
+                eq_gray, scaleFactor=1.18, minNeighbors=3, minSize=(16, 16)
             )
             for (fx, fy, fw_box, fh_box) in faces:
-                cx = (fx + fw_box * 0.5) / proc_w
-                area_ratio = (fw_box * fh_box) / float(frame_size)
-                dist_penalty = abs(cx - prev_cx) * 0.35
+                nx, ny = fx / float(proc_w), fy / float(proc_h)
+                nw, nh = fw_box / float(proc_w), fh_box / float(proc_h)
+                frame_boxes.append((nx, ny, nw, nh))
+                cx = nx + nw * 0.5
+                cy = ny + nh * 0.5
+                area_ratio = nw * nh
+                upper_mid_bonus = 0.14 if 0.12 <= cy <= 0.72 else -0.10
+                # Strong hysteresis prevents small background faces from stealing focus
+                dist_penalty = 0.0 if is_scene_cut else (abs(cx - prev_cx) * 0.65)
                 center_bonus = 0.08 * (1.0 - abs(cx - 0.5))
-                candidates.append((area_ratio * 2.5 + center_bonus - dist_penalty, cx))
+                candidates.append((area_ratio * 3.0 + upper_mid_bonus + center_bonus - dist_penalty, cx))
 
         if not candidates and profile is not None and not profile.empty():
             p_faces = profile.detectMultiScale(
-                eq_gray, scaleFactor=1.2, minNeighbors=3, minSize=(18, 18)
+                eq_gray, scaleFactor=1.2, minNeighbors=3, minSize=(16, 16)
             )
             for (fx, fy, fw_box, fh_box) in p_faces:
-                cx = (fx + fw_box * 0.5) / proc_w
-                area_ratio = (fw_box * fh_box) / float(frame_size)
-                candidates.append((area_ratio * 2.2 - abs(cx - prev_cx) * 0.35, cx))
+                nx, ny = fx / float(proc_w), fy / float(proc_h)
+                nw, nh = fw_box / float(proc_w), fh_box / float(proc_h)
+                frame_boxes.append((nx, ny, nw, nh))
+                cx = nx + nw * 0.5
+                area_ratio = nw * nh
+                dist_penalty = 0.0 if is_scene_cut else (abs(cx - prev_cx) * 0.60)
+                candidates.append((area_ratio * 2.4 - dist_penalty, cx))
 
             if not candidates and (face_hits == 0 or f_idx % 2 == 0):
                 flipped = cv2.flip(eq_gray, 1)
                 pf_flip = profile.detectMultiScale(
-                    flipped, scaleFactor=1.2, minNeighbors=3, minSize=(18, 18)
+                    flipped, scaleFactor=1.2, minNeighbors=3, minSize=(16, 16)
                 )
                 for (fx, fy, fw_box, fh_box) in pf_flip:
-                    cx = 1.0 - ((fx + fw_box * 0.5) / proc_w)
-                    area_ratio = (fw_box * fh_box) / float(frame_size)
-                    candidates.append((area_ratio * 2.1 - abs(cx - prev_cx) * 0.35, cx))
+                    nw, nh = fw_box / float(proc_w), fh_box / float(proc_h)
+                    cx = 1.0 - ((fx + fw_box * 0.5) / float(proc_w))
+                    nx = max(0.0, cx - nw * 0.5)
+                    ny = fy / float(proc_h)
+                    frame_boxes.append((nx, ny, nw, nh))
+                    area_ratio = nw * nh
+                    dist_penalty = 0.0 if is_scene_cut else (abs(cx - prev_cx) * 0.60)
+                    candidates.append((area_ratio * 2.3 - dist_penalty, cx))
+
+        faces_per_frame.append(frame_boxes)
+        if frame_boxes:
+            for (_, _, nw, nh) in frame_boxes:
+                face_ws.append(nw)
+                face_hs.append(nh)
+            if len(frame_boxes) >= 2:
+                f_cxs = [b[0] + b[2] * 0.5 for b in frame_boxes]
+                horiz_spreads.append(max(f_cxs) - min(f_cxs))
 
         chosen_cx: Optional[float] = None
         if candidates:
@@ -1928,74 +2633,89 @@ def _compute_subject_tracking_crop(
             chosen_cx = max(0.08, min(0.92, candidates[0][1]))
             prev_cx = chosen_cx
             face_hits += 1
-        elif prev_small_gray is not None:
+        elif prev_small_gray is not None and not is_scene_cut:
             diff = cv2.absdiff(gray, prev_small_gray)
-            _, thresh = cv2.threshold(diff, 22, 255, cv2.THRESH_BINARY)
+            _, thresh = cv2.threshold(diff, 26, 255, cv2.THRESH_BINARY)
             _, xs = np.where(thresh > 0)
-            if len(xs) >= 30:
+            if 35 <= len(xs) <= int(frame_size * 0.35):
                 motion_cx = float(np.median(xs)) / proc_w
-                chosen_cx = max(0.1, min(0.9, motion_cx))
+                chosen_cx = max(0.12, min(0.88, motion_cx))
                 prev_cx = chosen_cx
                 motion_hits += 1
 
         prev_small_gray = gray.copy()
-        raw_anchors.append((rel_t, chosen_cx))
+        raw_anchors.append((rel_t, chosen_cx, is_scene_cut))
 
-    if face_hits == 0 and motion_hits == 0:
+    # 1. Gaming + Corner Facecam PiP layout detection (strict multi-signal check)
+    gaming_pip = _detect_gaming_facecam_layout(
+        frames_gray, faces_per_frame, proc_w, proc_h, cv2, np
+    )
+    if gaming_pip is not None:
+        cam_w = max(64, int(round(gaming_pip["cam_w_norm"] * src_w)) & ~1)
+        cam_h = max(64, int(round(gaming_pip["cam_h_norm"] * src_h)) & ~1)
+        cam_x = max(0, min(src_w - cam_w, int(round(gaming_pip["cam_x_norm"] * src_w)) & ~1))
+        cam_y = max(0, min(src_h - cam_h, int(round(gaming_pip["cam_y_norm"] * src_h)) & ~1))
+        filter_graph = (
+            f"[0:v]split=2[cam_src][game_src];"
+            f"[cam_src]crop={cam_w}:{cam_h}:{cam_x}:{cam_y},"
+            f"scale=920:520:force_original_aspect_ratio=decrease:flags=bilinear,"
+            f"pad=1080:780:(ow-iw)/2:oh-ih-14:black[top_cam];"
+            f"[game_src]scale=1080:900:force_original_aspect_ratio=decrease:flags=bilinear,"
+            f"pad=1080:1140:(ow-iw)/2:14:black[bot_game];"
+            f"[top_cam][bot_game]vstack=inputs=2"
+        )
+        return filter_graph, True, {
+            "mode": "gaming_facecam_pip",
+            "cam_box": [cam_x, cam_y, cam_w, cam_h],
+            **gaming_pip,
+        }
+
+    # 2. Adaptive horizontal crop width + clean black letterboxing
+    med_face_w = float(np.median(face_ws)) if face_ws else 0.0
+    med_face_h = float(np.median(face_hs)) if face_hs else 0.0
+    max_spread = float(max(horiz_spreads)) if horiz_spreads else 0.0
+    wide_presentation = face_hits <= max(1, int(num_frames * 0.15))
+
+    crop_w = _compute_adaptive_landscape_crop_width(
+        even_src_w, even_src_h, med_face_w, med_face_h, max_spread, wide_presentation
+    )
+    max_crop_x = float(max(0, even_src_w - crop_w))
+
+    if max_crop_x < 12 or (face_hits == 0 and motion_hits == 0):
         return (
-            f"crop={crop_w}:{even_src_h}:x={(src_w - crop_w) // 2}:y=0,scale=1080:1920:flags=bilinear",
-            {"mode": "center_fallback_no_target", "samples": len(raw_anchors)},
+            "scale=1080:1920:force_original_aspect_ratio=decrease:flags=bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black",
+            False,
+            {
+                "mode": "adaptive_wide_letterbox",
+                "crop_w": even_src_w,
+                "src_dims": [src_w, src_h],
+                "samples": len(raw_anchors),
+            },
         )
 
-    known = [(i, cx) for i, (_, cx) in enumerate(raw_anchors) if cx is not None]
-    filled_cx: List[float] = []
-    for i in range(len(raw_anchors)):
-        val = raw_anchors[i][1]
-        if val is not None:
-            filled_cx.append(val)
-            continue
-        prev_known = [k for k in known if k[0] < i]
-        next_known = [k for k in known if k[0] > i]
-        if prev_known and next_known:
-            i0, c0 = prev_known[-1]
-            i1, c1 = next_known[0]
-            alpha = (i - i0) / max(1, i1 - i0)
-            filled_cx.append(c0 + (c1 - c0) * alpha)
-        elif prev_known:
-            filled_cx.append(prev_known[-1][1])
-        elif next_known:
-            filled_cx.append(next_known[0][1])
-        else:
-            filled_cx.append(0.5)
-
-    smoothed: List[float] = [filled_cx[0]]
-    for c in filled_cx[1:]:
-        prev = smoothed[-1]
-        if abs(c - prev) < 0.04:
-            smoothed.append(prev)
-        else:
-            smoothed.append(prev * 0.62 + c * 0.38)
-
-    for i in range(len(smoothed) - 2, -1, -1):
-        smoothed[i] = smoothed[i] * 0.72 + smoothed[i + 1] * 0.28
-
+    stabilized_cx = _stabilize_shot_anchors(raw_anchors, deadzone=0.055)
     pixel_samples: List[Tuple[float, float]] = []
-    for (t_rel, _), cx_val in zip(raw_anchors, smoothed):
+    for (t_rel, _, _), cx_val in zip(raw_anchors, stabilized_cx):
         crop_x = max(0.0, min(max_crop_x, cx_val * src_w - (crop_w / 2.0)))
         pixel_samples.append((t_rel, crop_x))
 
     crop_x_expr = _build_piecewise_crop_x_expr(pixel_samples, crop_w=crop_w)
     xs_only = [p[1] for p in pixel_samples]
     return (
-        f"crop={crop_w}:{even_src_h}:x='{crop_x_expr}':y=0,scale=1080:1920:flags=bilinear",
+        f"crop={crop_w}:{even_src_h}:x='{crop_x_expr}':y=0,"
+        f"scale=1080:1920:force_original_aspect_ratio=decrease:flags=bilinear,"
+        f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black",
+        False,
         {
-            "mode": "subject_tracked",
+            "mode": "adaptive_subject_tracked_letterbox",
+            "crop_w": crop_w,
+            "src_dims": [src_w, src_h],
             "face_hits": face_hits,
             "motion_hits": motion_hits,
+            "scene_cuts": scene_cuts,
             "samples": len(pixel_samples),
             "min_x": round(min(xs_only), 1),
             "max_x": round(max(xs_only), 1),
-            "center_x": round(center_crop_x, 1),
         },
     )
 
@@ -2012,7 +2732,7 @@ def _render_single_clip(
     out_mp4 = os.path.join(JOB_DIR, clip["filename"])
     has_subs = _write_ass_subtitles(words, clip["start_sec"], clip["end_sec"], ass_path)
 
-    vf, track_info = _compute_subject_tracking_crop(
+    filter_spec, is_complex, track_info = _compute_subject_tracking_crop(
         source_path, float(clip["start_sec"]), float(clip["end_sec"]), src_dims=src_dims
     )
     clip["tracking"] = track_info
@@ -2029,21 +2749,26 @@ def _render_single_clip(
     )
     if has_subs and os.path.exists(ass_path):
         escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
-        vf += f",ass='{escaped_ass}'"
+        filter_spec += f",ass='{escaped_ass}'"
 
     duration = max(1.0, clip["end_sec"] - clip["start_sec"])
-    proc = _run_tracked_subprocess(
+    ffmpeg_cmd = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        f"{clip['start_sec']:.2f}",
+        "-i",
+        source_path,
+        "-t",
+        f"{duration:.2f}",
+    ]
+    if is_complex:
+        ffmpeg_cmd.extend(["-filter_complex", f"{filter_spec}[vout]", "-map", "[vout]", "-map", "0:a?"])
+    else:
+        ffmpeg_cmd.extend(["-vf", filter_spec])
+
+    ffmpeg_cmd.extend(
         [
-            "ffmpeg",
-            "-y",
-            "-ss",
-            f"{clip['start_sec']:.2f}",
-            "-i",
-            source_path,
-            "-t",
-            f"{duration:.2f}",
-            "-vf",
-            vf,
             "-c:v",
             "libx264",
             "-preset",
@@ -2067,6 +2792,7 @@ def _render_single_clip(
             out_mp4,
         ]
     )
+    proc = _run_tracked_subprocess(ffmpeg_cmd)
     if os.path.exists(ass_path):
         os.remove(ass_path)
     if proc.returncode != 0 or not os.path.exists(out_mp4):
@@ -2224,6 +2950,10 @@ def _run_pipeline() -> None:
                 lang_match = re.search(r"\.([a-z]{2})(?:-[a-z0-9]+)?\.vtt$", vtt_name)
                 if lang_match:
                     detected_lang = lang_match.group(1)
+                if discovery_words:
+                    resolved_vtt_lang = _resolve_spoken_language(detected_lang, 0.90, discovery_words)
+                    discovery_words = _normalize_clip_words_for_language(discovery_words, resolved_vtt_lang)
+                    detected_lang = resolved_vtt_lang
                 try:
                     os.remove(vtt_path)
                 except OSError:

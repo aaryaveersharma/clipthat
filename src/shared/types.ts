@@ -13,6 +13,8 @@ export interface ShortClipInfo {
   proxy_download_url?: string;
 }
 
+export type CaptionSelectionPage = 1 | 2;
+
 export interface SubtitleCustomization {
   fontFamily: string;
   textColor: string; // #RRGGBB

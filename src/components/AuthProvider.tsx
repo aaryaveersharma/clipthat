@@ -76,6 +76,7 @@ interface AuthContextValue {
   user: PublicUserProfile | null;
   ledger: TokenLedgerEntry[];
   adminSession: AdminSessionStatus | null;
+  defaultCaptionPage: 1 | 2;
   loading: boolean;
   supabaseConfigured: boolean;
   googleOAuthConfigured: boolean;
@@ -94,6 +95,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<PublicUserProfile | null>(null);
   const [ledger, setLedger] = useState<TokenLedgerEntry[]>([]);
   const [adminSession, setAdminSession] = useState<AdminSessionStatus | null>(null);
+  const [defaultCaptionPage, setDefaultCaptionPage] = useState<1 | 2>(1);
   const [loading, setLoading] = useState(true);
   const [supabaseConfigured, setSupabaseConfigured] = useState(true);
   const [googleOAuthConfigured, setGoogleOAuthConfigured] = useState(false);
@@ -123,12 +125,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           user: PublicUserProfile | null;
           ledger?: TokenLedgerEntry[];
           adminSession?: AdminSessionStatus | null;
+          defaultCaptionPage?: 1 | 2;
           supabaseConfigured?: boolean;
           googleOAuthConfigured?: boolean;
         };
         setSupabaseConfigured(data.supabaseConfigured !== false);
         setGoogleOAuthConfigured(Boolean(data.googleOAuthConfigured));
         setAdminSession(data.adminSession?.authenticated ? data.adminSession : null);
+        if (data.defaultCaptionPage === 1 || data.defaultCaptionPage === 2) {
+          setDefaultCaptionPage(data.defaultCaptionPage);
+        }
         if (data.authenticated && data.user) {
           setUser(data.user);
           setLedger(Array.isArray(data.ledger) ? data.ledger : []);
@@ -224,6 +230,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         ledger,
         adminSession,
+        defaultCaptionPage,
         loading,
         supabaseConfigured,
         googleOAuthConfigured,

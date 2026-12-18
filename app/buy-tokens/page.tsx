@@ -1,8 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
-import { ArrowRight, CheckCircle2, Coins, Globe2, Info, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Coins, Globe2, Info, Lock, ShieldCheck } from 'lucide-react';
 import {
   formatTokenCount,
   INR_PER_TEN_TOKENS,
@@ -10,7 +9,6 @@ import {
   MAX_PURCHASE_INR,
   MILLITOKENS_PER_SHORT,
   MIN_PURCHASE_INR,
-  TOKENS_PER_BUNDLE,
 } from '@/src/shared/clipthat-config';
 import {
   convertInrToLocal,
@@ -97,9 +95,6 @@ export default function BuyTokensPage() {
 
   const calculatedMillitokens = isValid ? inrToMillitokens(effectiveInr) : 0;
   const formattedTokens = formatTokenCount(calculatedMillitokens);
-  const exactDisplay = isValid
-    ? ((effectiveInr * TOKENS_PER_BUNDLE) / INR_PER_TEN_TOKENS).toFixed(2)
-    : '0.00';
   const shortsCapacity = Math.floor(calculatedMillitokens / MILLITOKENS_PER_SHORT);
 
   const minDisplay = showLocalCurrency && currencyCtx
@@ -213,7 +208,7 @@ export default function BuyTokensPage() {
           ) : user ? (
             <div className="skeleton-fade-in mb-6 flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-black/[0.07] text-xs">
               <span className="text-[#141A12]/65">Current Account Balance</span>
-              <span className="font-mono text-sm font-semibold text-[#141A12] tabular-nums">
+              <span className="text-sm font-semibold text-[#141A12] tabular-nums">
                 {formatTokenCount(user.totalMillitokens)} tokens available
               </span>
             </div>
@@ -337,31 +332,23 @@ export default function BuyTokensPage() {
             </div>
           </div>
 
-          {/* Dynamic Live Token Calculation */}
+          {/* Simplified Cohesive Token Reward Card */}
           <div className="mt-7 rounded-2xl border border-black/[0.07] bg-[#F7F9FC] p-5 sm:p-6">
             {isValid ? (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex flex-col gap-3">
                 <div>
-                  <p className="text-xs text-[#141A12]/60">You will receive</p>
-                  <div className="mt-1 flex items-baseline gap-2.5">
-                    <span className="font-display text-4xl sm:text-5xl font-semibold text-[#141A12] tabular-nums">
-                      {formattedTokens}
-                    </span>
-                    <span className="text-base text-[#141A12]/70 font-medium">tokens</span>
-                  </div>
-                  <p className="mt-1 font-mono text-xs text-[#141A12]/55 tabular-nums">
-                    (₹{effectiveInr} × 10) / 249 = {exactDisplay} tokens
+                  <p className="text-xs font-medium text-[#141A12]/60">You will receive</p>
+                  <p className="mt-1 font-display text-3xl sm:text-4xl font-semibold text-[#141A12] tabular-nums">
+                    {formattedTokens} {formattedTokens === '1' ? 'token' : 'tokens'}
                   </p>
                 </div>
 
-                <div className="sm:text-right border-t sm:border-t-0 pt-3 sm:pt-0 border-black/[0.08]">
-                  <p className="font-display text-2xl font-semibold text-[#141A12] tabular-nums">
-                    {formattedTokens} {formattedTokens === '1' ? 'token' : 'tokens'}
-                  </p>
-                  <p className="mt-0.5 font-display text-2xl font-semibold text-[#2B74E4] tabular-nums">
+                <div className="pt-2.5 border-t border-black/[0.07]">
+                  <p className="text-xs font-medium text-[#141A12]/60">Generates</p>
+                  <p className="mt-1 font-display text-3xl sm:text-4xl font-semibold text-[#2B74E4] tabular-nums">
                     {shortsCapacity} {shortsCapacity === 1 ? 'Short' : 'Shorts'}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-[#141A12]/55">0.2 tokens per Short</p>
+                  <p className="mt-1 text-[11px] text-[#141A12]/55">0.2 tokens per Short</p>
                 </div>
               </div>
             ) : (
@@ -424,13 +411,25 @@ export default function BuyTokensPage() {
           </div>
         </div>
 
-        <div className="mt-6 text-center">
-          <Link
-            href="/dashboard"
-            className="text-xs font-medium text-[#141A12]/70 hover:text-[#141A12] underline underline-offset-4"
-          >
-            Return to Dashboard
-          </Link>
+        {/* Honest Payment Gateway Trust Indicators */}
+        <div
+          aria-label="Payment gateway providers"
+          className="mt-6 flex flex-wrap items-center justify-center gap-4 text-xs text-[#141A12]/70"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#141A12]/80">
+            <Lock className="w-3.5 h-3.5 text-[#2B74E4]" aria-hidden="true" />
+            <span>
+              Secured by Razorpay
+              {razorpayConfigured ? '' : ' (Pending verification)'}
+            </span>
+          </span>
+          <span aria-hidden="true" className="text-[#141A12]/30">
+            ·
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#141A12]/75">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#141A12]/60" aria-hidden="true" />
+            <span>PayPal (Planned international option)</span>
+          </span>
         </div>
       </main>
     </WorkspaceShell>

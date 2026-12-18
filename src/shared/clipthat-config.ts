@@ -103,9 +103,11 @@ export interface FontOption {
   tagline: string;
   previewCssFamily: string;
   sampleWeight: number;
+  page: 1 | 2;
 }
 
 export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
+  // Page 1 — Core Studio Fonts
   {
     id: 'DejaVu Sans',
     assName: 'DejaVu Sans',
@@ -113,6 +115,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Clean geometric high-impact captions',
     previewCssFamily: 'var(--font-display), "DejaVu Sans", sans-serif',
     sampleWeight: 700,
+    page: 1,
   },
   {
     id: 'Liberation Sans',
@@ -121,6 +124,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Crushed modern creator clarity',
     previewCssFamily: '"Liberation Sans", Arial, sans-serif',
     sampleWeight: 700,
+    page: 1,
   },
   {
     id: 'Liberation Sans Narrow',
@@ -129,6 +133,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Tall tight vertical hook pacing',
     previewCssFamily: '"Liberation Sans Narrow", "Arial Narrow", sans-serif',
     sampleWeight: 700,
+    page: 1,
   },
   {
     id: 'Liberation Serif',
@@ -137,6 +142,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Documentary & storytelling tone',
     previewCssFamily: '"Liberation Serif", Georgia, serif',
     sampleWeight: 700,
+    page: 1,
   },
   {
     id: 'DejaVu Serif',
@@ -145,6 +151,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Crisp high-contrast commentary serif',
     previewCssFamily: '"DejaVu Serif", Georgia, serif',
     sampleWeight: 700,
+    page: 1,
   },
   {
     id: 'JetBrains Mono',
@@ -153,8 +160,73 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Sharp developer & podcast transcript style',
     previewCssFamily: 'var(--font-mono), "JetBrains Mono", monospace',
     sampleWeight: 700,
+    page: 1,
+  },
+  // Page 2 — High-Impact Creator Display Fonts
+  {
+    id: 'Bebas Neue',
+    assName: 'Bebas Neue',
+    label: 'Viral Impact',
+    tagline: 'Tall uppercase hook headline',
+    previewCssFamily: 'var(--font-bebas-neue), "Bebas Neue", sans-serif',
+    sampleWeight: 400,
+    page: 2,
+  },
+  {
+    id: 'Anton',
+    assName: 'Anton',
+    label: 'Punchline Heavy',
+    tagline: 'Ultra-bold blocky viral captions',
+    previewCssFamily: 'var(--font-anton), "Anton", sans-serif',
+    sampleWeight: 400,
+    page: 2,
+  },
+  {
+    id: 'Poppins',
+    assName: 'Poppins',
+    label: 'Modern Pop',
+    tagline: 'Clean rounded studio creator style',
+    previewCssFamily: 'var(--font-poppins), "Poppins", sans-serif',
+    sampleWeight: 700,
+    page: 2,
+  },
+  {
+    id: 'Barlow Condensed',
+    assName: 'Barlow Condensed',
+    label: 'Sport Tight',
+    tagline: 'High-density crisp vertical flow',
+    previewCssFamily: 'var(--font-barlow-condensed), "Barlow Condensed", sans-serif',
+    sampleWeight: 800,
+    page: 2,
+  },
+  {
+    id: 'Archivo Black',
+    assName: 'Archivo Black',
+    label: 'Street Block',
+    tagline: 'Heavy wide-stance commentary bold',
+    previewCssFamily: 'var(--font-archivo-black), "Archivo Black", sans-serif',
+    sampleWeight: 400,
+    page: 2,
+  },
+  {
+    id: 'Bangers',
+    assName: 'Bangers',
+    label: 'Comic Energy',
+    tagline: 'Expressive gaming & reaction style',
+    previewCssFamily: 'var(--font-bangers), "Bangers", cursive',
+    sampleWeight: 400,
+    page: 2,
   },
 ];
+
+export function sanitizeCaptionSelectionPage(raw: unknown): 1 | 2 {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  return num === 2 ? 2 : 1;
+}
+
+export function getSubtitleFontsForPage(page: 1 | 2): FontOption[] {
+  return VERIFIED_SUBTITLE_FONTS.filter((f) => f.page === page);
+}
 
 export interface SubtitleColorPreset {
   name: string;

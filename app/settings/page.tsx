@@ -383,14 +383,14 @@ export default function SettingsPage() {
                     </div>
                     <div className="flex items-center gap-4 shrink-0 tabular-nums">
                       <span
-                        className={`font-mono font-semibold ${
+                        className={`font-semibold ${
                           isPositive ? 'text-emerald-700' : 'text-[#141A12]'
                         }`}
                       >
                         {isPositive ? '+' : '-'}
                         {formatTokenCount(Math.abs(entry.deltaMillitokens))}
                       </span>
-                      <span className="text-xs text-[#141A12]/55 font-mono">
+                      <span className="text-xs text-[#141A12]/55">
                         Bal: {formatTokenCount(entry.balanceAfterMillitokens)}
                       </span>
                     </div>

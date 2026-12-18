@@ -6,6 +6,21 @@ import {
   type PendingSupabaseCookie,
 } from '@/src/lib/supabase/server';
 
+function resolveMiddlewareAppOrigin(request: NextRequest): string {
+  const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (appUrl) return appUrl;
+  const proto = (request.headers.get('x-forwarded-proto') || 'https').split(',')[0].trim();
+  const host = (
+    request.headers.get('x-forwarded-host') ||
+    request.headers.get('host') ||
+    request.nextUrl.host ||
+    'localhost:3000'
+  )
+    .split(',')[0]
+    .trim();
+  return `${proto}://${host}`;
+}
+
 export async function middleware(request: NextRequest) {
   const { url, anonKey, configured } = getSupabasePublicConfig();
   if (!configured) {
@@ -34,6 +49,10 @@ export async function middleware(request: NextRequest) {
     },
   });
 
+  if (request.nextUrl.pathname === '/') {
+    response.headers.set('Cache-Control', 'private, no-store, max-age=0');
+  }
+
   let user = null;
   try {
     const { data, error } = await supabase.auth.getUser();
@@ -47,13 +66,15 @@ export async function middleware(request: NextRequest) {
 
   // Direct access to `/` for authenticated users immediately opens `/dashboard` server-side
   if (request.nextUrl.pathname === '/' && user) {
-    const dashboardUrl = new URL('/dashboard', request.url);
+    const origin = resolveMiddlewareAppOrigin(request);
+    const dashboardUrl = new URL('/dashboard', origin);
     const urlParam = request.nextUrl.searchParams.get('url');
     const sourceParam = request.nextUrl.searchParams.get('source');
     if (urlParam) dashboardUrl.searchParams.set('url', urlParam);
     if (sourceParam) dashboardUrl.searchParams.set('source', sourceParam);
 
     const redirectResponse = NextResponse.redirect(dashboardUrl);
+    redirectResponse.headers.set('Cache-Control', 'private, no-store, max-age=0');
     for (const cookie of collectedCookies) {
       redirectResponse.cookies.set(cookie.name, cookie.value, cookie.options);
     }

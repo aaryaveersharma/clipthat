@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
+  Captions,
   Check,
   Clock,
   Coins,
@@ -27,6 +28,7 @@ import {
   DEFAULT_MAX_VIDEO_DURATION_SEC,
   formatDurationLimitLabel,
   formatTokenCount,
+  getSubtitleFontsForPage,
   VIDEO_DURATION_LIMIT_OPTIONS,
 } from '@/src/shared/clipthat-config';
 import { useAuth } from '@/src/components/AuthProvider';
@@ -36,6 +38,7 @@ import type {
   AdminAuditLogEntry,
   AdminOverviewStats,
   AdminUserSummary,
+  CaptionSelectionPage,
   ClipperWaitlistEntry,
   TokenLedgerEntry,
   VoucherRecord,
@@ -152,6 +155,28 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
   const [transactionRows, setTransactionRows] = useState<AdminTransactionRow[]>([]);
   const [refTxLoading, setRefTxLoading] = useState(false);
 
+  // App-wide Default Caption Selection Page setting
+  const [defaultCaptionPage, setDefaultCaptionPage] = useState<CaptionSelectionPage>(1);
+  const [captionPageSaving, setCaptionPageSaving] = useState(false);
+  const [captionPageFeedback, setCaptionPageFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  const loadAppSettings = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/settings', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { defaultCaptionPage?: CaptionSelectionPage };
+        if (data.defaultCaptionPage === 1 || data.defaultCaptionPage === 2) {
+          setDefaultCaptionPage(data.defaultCaptionPage);
+        }
+      }
+    } catch {
+      // Safe fallback to Page 1
+    }
+  }, []);
+
   const loadOverview = useCallback(async () => {
     setGateState('checking');
     try {
@@ -178,11 +203,12 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
       }
       setStats(data.stats);
       setGateState('authorized');
+      void loadAppSettings();
     } catch {
       setGateState('denied');
       setGateDetail('Unable to reach administrator API.');
     }
-  }, [router]);
+  }, [router, loadAppSettings]);
 
   const loadUsers = useCallback(async (query: string) => {
     setUsersLoading(true);
@@ -475,6 +501,45 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
     }
   };
 
+  const handleSaveDefaultCaptionPage = async (nextPage: CaptionSelectionPage) => {
+    if (captionPageSaving) return;
+    setCaptionPageSaving(true);
+    setCaptionPageFeedback(null);
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ defaultCaptionPage: nextPage }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        defaultCaptionPage?: CaptionSelectionPage;
+        detail?: string;
+      };
+      if (!res.ok) {
+        setCaptionPageFeedback({
+          ok: false,
+          text: data.detail || 'Failed to update Default Caption Selection Page.',
+        });
+        return;
+      }
+      const savedPage = data.defaultCaptionPage === 2 ? 2 : 1;
+      setDefaultCaptionPage(savedPage);
+      setCaptionPageFeedback({
+        ok: true,
+        text: `Default Caption Selection Page set to Page ${savedPage}.`,
+      });
+      await refreshUser();
+    } catch {
+      setCaptionPageFeedback({
+        ok: false,
+        text: 'Network error saving Default Caption Selection Page.',
+      });
+    } finally {
+      setCaptionPageSaving(false);
+    }
+  };
+
   const navTabs: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'users', label: 'Users', icon: Users },
@@ -567,29 +632,114 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
 
             {/* OVERVIEW TAB */}
             {tab === 'overview' && stats && (
-              <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {[
-                  { label: 'Total Registered Users', value: String(stats.totalUsers) },
-                  { label: 'Active Users (Last 30 Days)', value: String(stats.activeUsersLast30Days) },
-                  { label: 'Tokens Currently Held', value: formatTokenCount(stats.totalHeldMillitokens) },
-                  { label: 'Tokens Purchased', value: formatTokenCount(stats.totalPurchasedMillitokens) },
-                  { label: 'Tokens Issued via Referrals', value: formatTokenCount(stats.totalReferralMillitokens) },
-                  { label: 'Tokens Issued via Admin Adjustments', value: formatTokenCount(stats.totalAdminAdjustedMillitokens) },
-                  { label: 'Total Vouchers Created', value: String(stats.totalVouchersCreated) },
-                  { label: 'Total Voucher Redemptions', value: String(stats.totalVoucherRedemptions) },
-                  { label: 'Clipper Hub Waitlisted People', value: String(stats.totalWaitlistedPeople) },
-                ].map((metric) => (
-                  <div
-                    key={metric.label}
-                    className="rounded-[22px] border border-black/[0.08] bg-white p-5 sm:p-6 shadow-[0_10px_30px_rgba(16,32,68,0.06)]"
-                  >
-                    <p className="text-xs font-medium text-[#141A12]/60">{metric.label}</p>
-                    <p className="mt-2 font-display text-3xl font-semibold tabular-nums text-[#141A12]">
-                      {metric.value}
-                    </p>
+              <div className="space-y-6">
+                <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {[
+                    { label: 'Total Registered Users', value: String(stats.totalUsers) },
+                    { label: 'Active Users (Last 30 Days)', value: String(stats.activeUsersLast30Days) },
+                    { label: 'Tokens Currently Held', value: formatTokenCount(stats.totalHeldMillitokens) },
+                    { label: 'Tokens Purchased', value: formatTokenCount(stats.totalPurchasedMillitokens) },
+                    { label: 'Tokens Issued via Referrals', value: formatTokenCount(stats.totalReferralMillitokens) },
+                    { label: 'Tokens Issued via Admin Adjustments', value: formatTokenCount(stats.totalAdminAdjustedMillitokens) },
+                    { label: 'Total Vouchers Created', value: String(stats.totalVouchersCreated) },
+                    { label: 'Total Voucher Redemptions', value: String(stats.totalVoucherRedemptions) },
+                    { label: 'Clipper Hub Waitlisted People', value: String(stats.totalWaitlistedPeople) },
+                  ].map((metric) => (
+                    <div
+                      key={metric.label}
+                      className="rounded-[22px] border border-black/[0.08] bg-white p-5 sm:p-6 shadow-[0_10px_30px_rgba(16,32,68,0.06)]"
+                    >
+                      <p className="text-xs font-medium text-[#141A12]/60">{metric.label}</p>
+                      <p className="mt-2 font-display text-3xl font-semibold tabular-nums text-[#141A12]">
+                        {metric.value}
+                      </p>
+                    </div>
+                  ))}
+                </section>
+
+                {/* Studio Default Caption Selection Page Control */}
+                <section className="rounded-[24px] border border-black/[0.08] bg-white p-5 sm:p-6 shadow-[0_10px_30px_rgba(16,32,68,0.06)] space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="inline-flex items-center gap-2 text-xs font-medium text-[#2B74E4]">
+                        <Captions className="w-4 h-4" />
+                        <span>Dashboard Customization Setting</span>
+                      </div>
+                      <h2 className="font-display text-lg font-semibold text-[#141A12]">
+                        Default Caption Selection Page
+                      </h2>
+                      <p className="text-xs sm:text-sm text-[#141A12]/65 max-w-2xl">
+                        Choose which caption font page displays first when creators open the Dashboard. Users can still switch pages anytime with the circular arrow, and saved personal font choices are never overwritten.
+                      </p>
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 bg-[#F7F9FC] p-1 shrink-0 self-start sm:self-center">
+                      {([1, 2] as const).map((pageNum) => {
+                        const active = defaultCaptionPage === pageNum;
+                        return (
+                          <button
+                            key={pageNum}
+                            type="button"
+                            disabled={captionPageSaving}
+                            onClick={() => void handleSaveDefaultCaptionPage(pageNum)}
+                            className={`min-h-[40px] px-4 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5 ${
+                              active
+                                ? 'bg-[#141A12] text-white shadow-sm'
+                                : 'text-[#141A12]/70 hover:text-[#141A12] hover:bg-black/[0.04]'
+                            }`}
+                          >
+                            {captionPageSaving && !active ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : null}
+                            <span>Page {pageNum}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                ))}
-              </section>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    {([1, 2] as const).map((pageNum) => {
+                      const fonts = getSubtitleFontsForPage(pageNum);
+                      const active = defaultCaptionPage === pageNum;
+                      return (
+                        <div
+                          key={pageNum}
+                          className={`rounded-xl border p-3.5 text-xs transition-colors ${
+                            active
+                              ? 'border-[#141A12]/35 bg-[#F8FAFC]'
+                              : 'border-black/[0.07] bg-white opacity-80'
+                          }`}
+                        >
+                          <p className="font-semibold text-[#141A12]">
+                            Page {pageNum} · {pageNum === 1 ? 'Core Studio Fonts' : 'High-Impact Creator Fonts'}
+                          </p>
+                          <p className="mt-1 text-[#141A12]/65 leading-relaxed">
+                            {fonts.map((f) => f.label).join(' · ')}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {captionPageFeedback && (
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
+                        captionPageFeedback.ok
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : 'border-red-200 bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {captionPageFeedback.ok ? (
+                        <Check className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{captionPageFeedback.text}</span>
+                    </div>
+                  )}
+                </section>
+              </div>
             )}
 
             {/* USERS TAB */}

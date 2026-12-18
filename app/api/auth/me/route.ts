@@ -3,6 +3,7 @@ import { verifyAdminSessionFromCookies } from '@/src/lib/admin-session';
 import {
   assertSameOriginMutation,
   getAuthenticatedUserProfile,
+  getDefaultCaptionSelectionPage,
   listUserLedger,
   updateUserPreferences,
 } from '@/src/lib/supabase-store';
@@ -33,6 +34,7 @@ export async function GET() {
         authenticated: false,
         user: null,
         adminSession,
+        defaultCaptionPage: 1,
         supabaseConfigured: false,
         googleOAuthConfigured: false,
       },
@@ -42,13 +44,17 @@ export async function GET() {
 
   const pendingCookies: PendingSupabaseCookie[] = [];
   try {
-    const user = await getAuthenticatedUserProfile({ cookieCollector: pendingCookies });
+    const [user, defaultCaptionPage] = await Promise.all([
+      getAuthenticatedUserProfile({ cookieCollector: pendingCookies }),
+      getDefaultCaptionSelectionPage(),
+    ]);
     if (!user) {
       const res = NextResponse.json(
         {
           authenticated: false,
           user: null,
           adminSession,
+          defaultCaptionPage,
           supabaseConfigured: true,
           googleOAuthConfigured,
         },
@@ -63,6 +69,7 @@ export async function GET() {
       user,
       ledger,
       adminSession,
+      defaultCaptionPage,
       supabaseConfigured: true,
       googleOAuthConfigured,
     });
@@ -74,6 +81,7 @@ export async function GET() {
         authenticated: false,
         user: null,
         adminSession,
+        defaultCaptionPage: 1,
         supabaseConfigured: true,
         googleOAuthConfigured,
       },

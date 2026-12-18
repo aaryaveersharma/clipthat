@@ -8,6 +8,7 @@ import {
   isReferralRewardsEnabled,
   MILLITOKENS_PER_TOKEN,
   REFERRAL_MAX_TOKENS,
+  sanitizeCaptionSelectionPage,
   sanitizeSubtitleSettings,
   sanitizeVideoDurationLimitSec,
 } from '@/src/shared/clipthat-config';
@@ -20,6 +21,7 @@ import type {
   AdminAuditLogEntry,
   AdminOverviewStats,
   AdminUserSummary,
+  CaptionSelectionPage,
   ClipperWaitlistEntry,
   GenerationHistoryRecord,
   PublicUserProfile,
@@ -1364,4 +1366,63 @@ export async function listAdminReferralsAndTransactions() {
       })
     ),
   };
+}
+
+export async function getDefaultCaptionSelectionPage(): Promise<CaptionSelectionPage> {
+  try {
+    const admin = getSupabaseAdminClient();
+    const { data, error } = await admin
+      .from('app_settings')
+      .select('value')
+      .eq('key', 'default_caption_page')
+      .maybeSingle();
+
+    if (error || !data) {
+      return 1;
+    }
+    const rawVal = (data.value as { page?: unknown } | null)?.page;
+    return sanitizeCaptionSelectionPage(rawVal);
+  } catch {
+    return 1;
+  }
+}
+
+export async function setDefaultCaptionSelectionPage(params: {
+  adminId?: string | null;
+  adminEmail: string;
+  page: CaptionSelectionPage;
+}): Promise<CaptionSelectionPage> {
+  const admin = getSupabaseAdminClient();
+  const nextPage = sanitizeCaptionSelectionPage(params.page);
+  const nowIso = new Date().toISOString();
+
+  const { error } = await admin.from('app_settings').upsert(
+    {
+      key: 'default_caption_page',
+      value: { page: nextPage },
+      updated_by: params.adminId ?? null,
+      updated_at: nowIso,
+    },
+    { onConflict: 'key' }
+  );
+
+  if (error) {
+    if (error.message?.toLowerCase().includes('app_settings')) {
+      throw new Error(
+        'Database migration pending: please run the 20261217_app_settings_caption_page.sql migration in Supabase first.'
+      );
+    }
+    throw new Error(error.message || 'Unable to save default caption page setting.');
+  }
+
+  await admin.from('admin_audit_logs').insert({
+    admin_user_id: params.adminId ?? null,
+    admin_email: normalizeEmail(params.adminEmail) || 'admin',
+    target_user_id: null,
+    action_type: 'default_caption_page_updated',
+    amount_millitokens: null,
+    reason: `Updated default dashboard caption page to Page ${nextPage}`,
+  });
+
+  return nextPage;
 }

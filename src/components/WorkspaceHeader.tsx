@@ -80,7 +80,7 @@ export function WorkspaceHeader({ onToggleMenu, menuOpen = false }: WorkspaceHea
                 className="h-9 rounded-full border border-white/40 bg-white/90 hover:bg-white text-[#141A12] px-3.5 inline-flex items-center gap-2 text-xs font-medium shadow-sm transition-colors whitespace-nowrap"
               >
                 <Coins className="w-3.5 h-3.5 text-[#2B74E4] shrink-0" aria-hidden="true" />
-                <span className="font-display text-xs sm:text-sm font-semibold tracking-tight tabular-nums">
+                <span className="text-xs sm:text-sm font-semibold tracking-tight tabular-nums">
                   {formatTokenCount(user.totalMillitokens)}
                 </span>
                 <span className="hidden sm:inline text-[#141A12]/70 font-medium">tokens</span>
