@@ -144,9 +144,9 @@ VERIFIED_SUBTITLE_FONTS = {
 ARABIC_SUBTITLE_FONT = "Tajawal"
 
 SUBTITLE_FONT = (
-    os.environ.get("SUBTITLE_FONT", "DejaVu Sans").strip()
-    if os.environ.get("SUBTITLE_FONT", "DejaVu Sans").strip() in VERIFIED_SUBTITLE_FONTS
-    else "DejaVu Sans"
+    os.environ.get("SUBTITLE_FONT", "Bebas Neue").strip()
+    if os.environ.get("SUBTITLE_FONT", "Bebas Neue").strip() in VERIFIED_SUBTITLE_FONTS
+    else "Bebas Neue"
 )
 SUBTITLE_COLOR = os.environ.get("SUBTITLE_COLOR", "#FFFFFF").strip()
 SUBTITLE_OUTLINE_COLOR = os.environ.get("SUBTITLE_OUTLINE_COLOR", "#000000").strip()

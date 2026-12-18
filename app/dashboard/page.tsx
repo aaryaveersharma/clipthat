@@ -1145,8 +1145,8 @@ function DashboardContent() {
                         }
                         title={
                           fontPage === 1
-                            ? 'More caption styles (Page 2)'
-                            : 'Back to studio styles (Page 1)'
+                            ? 'More studio fonts (Page 2)'
+                            : 'Back to core studio fonts (Page 1)'
                         }
                         className="h-9 w-9 rounded-full bg-transparent border border-black/20 hover:border-black/45 hover:bg-black/[0.04] flex items-center justify-center text-[#141A12] transition-colors cursor-pointer"
                       >
@@ -1158,7 +1158,7 @@ function DashboardContent() {
                       </button>
                       <span className="text-xs text-[#141A12]/55">
                         {fontPage === 1
-                          ? 'More caption fonts'
+                          ? 'More studio fonts'
                           : 'Back to core studio fonts'}
                       </span>
                     </div>

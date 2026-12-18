@@ -107,62 +107,7 @@ export interface FontOption {
 }
 
 export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
-  // Page 1 — Core Studio Fonts
-  {
-    id: 'DejaVu Sans',
-    assName: 'DejaVu Sans',
-    label: 'ClipThat Sans Bold',
-    tagline: 'Clean geometric high-impact captions',
-    previewCssFamily: 'var(--font-display), "DejaVu Sans", sans-serif',
-    sampleWeight: 700,
-    page: 1,
-  },
-  {
-    id: 'Liberation Sans',
-    assName: 'Liberation Sans',
-    label: 'Studio Grotesk',
-    tagline: 'Crushed modern creator clarity',
-    previewCssFamily: '"Liberation Sans", Arial, sans-serif',
-    sampleWeight: 700,
-    page: 1,
-  },
-  {
-    id: 'Liberation Sans Narrow',
-    assName: 'Liberation Sans Narrow',
-    label: 'Kinetic Condensed',
-    tagline: 'Tall tight vertical hook pacing',
-    previewCssFamily: '"Liberation Sans Narrow", "Arial Narrow", sans-serif',
-    sampleWeight: 700,
-    page: 1,
-  },
-  {
-    id: 'Liberation Serif',
-    assName: 'Liberation Serif',
-    label: 'Editorial Serif',
-    tagline: 'Documentary & storytelling tone',
-    previewCssFamily: '"Liberation Serif", Georgia, serif',
-    sampleWeight: 700,
-    page: 1,
-  },
-  {
-    id: 'DejaVu Serif',
-    assName: 'DejaVu Serif',
-    label: 'Classic Press',
-    tagline: 'Crisp high-contrast commentary serif',
-    previewCssFamily: '"DejaVu Serif", Georgia, serif',
-    sampleWeight: 700,
-    page: 1,
-  },
-  {
-    id: 'JetBrains Mono',
-    assName: 'JetBrains Mono',
-    label: 'Creator Mono',
-    tagline: 'Sharp developer & podcast transcript style',
-    previewCssFamily: 'var(--font-mono), "JetBrains Mono", monospace',
-    sampleWeight: 700,
-    page: 1,
-  },
-  // Page 2 — High-Impact Creator Display Fonts
+  // Page 1 — Core Studio Fonts (Viral & Modern Display)
   {
     id: 'Bebas Neue',
     assName: 'Bebas Neue',
@@ -170,7 +115,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Tall uppercase hook headline',
     previewCssFamily: 'var(--font-bebas-neue), "Bebas Neue", sans-serif',
     sampleWeight: 400,
-    page: 2,
+    page: 1,
   },
   {
     id: 'Anton',
@@ -179,7 +124,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Ultra-bold blocky viral captions',
     previewCssFamily: 'var(--font-anton), "Anton", sans-serif',
     sampleWeight: 400,
-    page: 2,
+    page: 1,
   },
   {
     id: 'Poppins',
@@ -188,7 +133,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Clean rounded studio creator style',
     previewCssFamily: 'var(--font-poppins), "Poppins", sans-serif',
     sampleWeight: 700,
-    page: 2,
+    page: 1,
   },
   {
     id: 'Barlow Condensed',
@@ -197,7 +142,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'High-density crisp vertical flow',
     previewCssFamily: 'var(--font-barlow-condensed), "Barlow Condensed", sans-serif',
     sampleWeight: 800,
-    page: 2,
+    page: 1,
   },
   {
     id: 'Archivo Black',
@@ -206,7 +151,7 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Heavy wide-stance commentary bold',
     previewCssFamily: 'var(--font-archivo-black), "Archivo Black", sans-serif',
     sampleWeight: 400,
-    page: 2,
+    page: 1,
   },
   {
     id: 'Bangers',
@@ -215,6 +160,61 @@ export const VERIFIED_SUBTITLE_FONTS: FontOption[] = [
     tagline: 'Expressive gaming & reaction style',
     previewCssFamily: 'var(--font-bangers), "Bangers", cursive',
     sampleWeight: 400,
+    page: 1,
+  },
+  // Page 2 — Classic & Editorial Studio Fonts
+  {
+    id: 'DejaVu Sans',
+    assName: 'DejaVu Sans',
+    label: 'ClipThat Sans Bold',
+    tagline: 'Clean geometric high-impact captions',
+    previewCssFamily: 'var(--font-display), "DejaVu Sans", sans-serif',
+    sampleWeight: 700,
+    page: 2,
+  },
+  {
+    id: 'Liberation Sans',
+    assName: 'Liberation Sans',
+    label: 'Studio Grotesk',
+    tagline: 'Crushed modern creator clarity',
+    previewCssFamily: '"Liberation Sans", Arial, sans-serif',
+    sampleWeight: 700,
+    page: 2,
+  },
+  {
+    id: 'Liberation Sans Narrow',
+    assName: 'Liberation Sans Narrow',
+    label: 'Kinetic Condensed',
+    tagline: 'Tall tight vertical hook pacing',
+    previewCssFamily: '"Liberation Sans Narrow", "Arial Narrow", sans-serif',
+    sampleWeight: 700,
+    page: 2,
+  },
+  {
+    id: 'Liberation Serif',
+    assName: 'Liberation Serif',
+    label: 'Editorial Serif',
+    tagline: 'Documentary & storytelling tone',
+    previewCssFamily: '"Liberation Serif", Georgia, serif',
+    sampleWeight: 700,
+    page: 2,
+  },
+  {
+    id: 'DejaVu Serif',
+    assName: 'DejaVu Serif',
+    label: 'Classic Press',
+    tagline: 'Crisp high-contrast commentary serif',
+    previewCssFamily: '"DejaVu Serif", Georgia, serif',
+    sampleWeight: 700,
+    page: 2,
+  },
+  {
+    id: 'JetBrains Mono',
+    assName: 'JetBrains Mono',
+    label: 'Creator Mono',
+    tagline: 'Sharp developer & podcast transcript style',
+    previewCssFamily: 'var(--font-mono), "JetBrains Mono", monospace',
+    sampleWeight: 700,
     page: 2,
   },
 ];
@@ -252,7 +252,7 @@ export const SUBTITLE_OUTLINE_PRESETS: SubtitleColorPreset[] = [
 ];
 
 export const DEFAULT_SUBTITLE_SETTINGS: SubtitleCustomization = {
-  fontFamily: 'DejaVu Sans',
+  fontFamily: 'Bebas Neue',
   textColor: '#FFFFFF',
   outlineColor: '#000000',
   position: 'bottom',

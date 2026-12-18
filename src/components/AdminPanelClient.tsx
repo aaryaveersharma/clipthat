@@ -712,7 +712,7 @@ export function AdminPanelClient({ adminEmail }: { adminEmail: string }) {
                           }`}
                         >
                           <p className="font-semibold text-[#141A12]">
-                            Page {pageNum} · {pageNum === 1 ? 'Core Studio Fonts' : 'High-Impact Creator Fonts'}
+                            Page {pageNum} · {pageNum === 1 ? 'Core Studio Fonts' : 'Classic & Editorial Fonts'}
                           </p>
                           <p className="mt-1 text-[#141A12]/65 leading-relaxed">
                             {fonts.map((f) => f.label).join(' · ')}
