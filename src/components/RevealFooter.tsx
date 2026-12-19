@@ -33,11 +33,17 @@ export function RevealFooter() {
           </div>
 
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs sm:text-sm text-white/90">
+            <Link href="/pricing" className="hover:text-white underline-offset-4 hover:underline">
+              Pricing
+            </Link>
+            <Link href="/gaming" className="hover:text-white underline-offset-4 hover:underline">
+              Gaming Clips
+            </Link>
+            <Link href="/podcast" className="hover:text-white underline-offset-4 hover:underline">
+              Podcasts
+            </Link>
             <Link href="/dashboard" className="hover:text-white underline-offset-4 hover:underline">
               Dashboard
-            </Link>
-            <Link href="/referral" className="hover:text-white underline-offset-4 hover:underline">
-              Refer &amp; Earn
             </Link>
             <Link href="/clipper-hub" className="hover:text-white underline-offset-4 hover:underline">
               Clipper Hub
@@ -45,8 +51,11 @@ export function RevealFooter() {
             <Link href="/buy-tokens" className="hover:text-white underline-offset-4 hover:underline">
               Buy Tokens
             </Link>
+            <Link href="/referral" className="hover:text-white underline-offset-4 hover:underline">
+              Refer &amp; Earn
+            </Link>
             <Link href="/support" className="hover:text-white underline-offset-4 hover:underline">
-              Support
+              Support &amp; FAQs
             </Link>
           </div>
         </div>

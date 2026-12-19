@@ -1,8 +1,18 @@
+import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { LandingPageClient } from '@/src/components/LandingPageClient';
 import { createSupabaseServerClient } from '@/src/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  title: 'ClipThat — Turn Long Videos into Viral Shorts Automatically',
+  description:
+    'Paste any YouTube URL or upload a video to create 60-second captioned vertical Shorts, Reels, and TikToks with AI hook detection and 9:16 subject tracking.',
+  alternates: {
+    canonical: '/',
+  },
+};
 
 interface HomePageProps {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;

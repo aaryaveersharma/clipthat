@@ -141,7 +141,20 @@ VERIFIED_SUBTITLE_FONTS = {
     "Archivo Black",
     "Bangers",
 }
-ARABIC_SUBTITLE_FONT = "Tajawal"
+ARABIC_SUBTITLE_FONT = "Noto Sans Arabic"
+TELUGU_SUBTITLE_FONT = "Noto Sans Telugu"
+MALAYALAM_SUBTITLE_FONT = "Noto Sans Malayalam"
+TAMIL_SUBTITLE_FONT = "Noto Sans Tamil"
+KANNADA_SUBTITLE_FONT = "Noto Sans Kannada"
+BENGALI_SUBTITLE_FONT = "Noto Sans Bengali"
+GUJARATI_SUBTITLE_FONT = "Noto Sans Gujarati"
+GURMUKHI_SUBTITLE_FONT = "Noto Sans Gurmukhi"
+ORIYA_SUBTITLE_FONT = "Noto Sans Oriya"
+DEVANAGARI_SUBTITLE_FONT = "Noto Sans Devanagari"
+SINHALA_SUBTITLE_FONT = "Noto Sans Sinhala"
+THAI_SUBTITLE_FONT = "Noto Sans Thai"
+HEBREW_SUBTITLE_FONT = "Noto Sans Hebrew"
+FALLBACK_MULTILINGUAL_FONT = "Noto Sans"
 
 SUBTITLE_FONT = (
     os.environ.get("SUBTITLE_FONT", "Bebas Neue").strip()
@@ -934,8 +947,49 @@ def _segments_to_words(segments: Any, offset_sec: float = 0.0) -> List[Dict[str,
 
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
-_PERSO_ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
+_TELUGU_RE = re.compile(r"[\u0C00-\u0C7F]")
+_MALAYALAM_RE = re.compile(r"[\u0D00-\u0D7F]")
+_TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
+_KANNADA_RE = re.compile(r"[\u0C80-\u0CFF]")
+_BENGALI_RE = re.compile(r"[\u0980-\u09FF]")
+_GUJARATI_RE = re.compile(r"[\u0A80-\u0AFF]")
+_GURMUKHI_RE = re.compile(r"[\u0A00-\u0A7F]")
+_ORIYA_RE = re.compile(r"[\u0B00-\u0B7F]")
+_SINHALA_RE = re.compile(r"[\u0D80-\u0DFF]")
+_THAI_RE = re.compile(r"[\u0E00-\u0E7F]")
+_HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
+_PERSO_ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
 _LATIN_ALPHA_RE = re.compile(r"[A-Za-z]")
+_SCRIPT_SPECS: List[Tuple[str, re.Pattern[str], str, bool]] = [
+    ("perso_arabic", _PERSO_ARABIC_RE, ARABIC_SUBTITLE_FONT, True),
+    ("hebrew", _HEBREW_RE, HEBREW_SUBTITLE_FONT, True),
+    ("telugu", _TELUGU_RE, TELUGU_SUBTITLE_FONT, False),
+    ("malayalam", _MALAYALAM_RE, MALAYALAM_SUBTITLE_FONT, False),
+    ("tamil", _TAMIL_RE, TAMIL_SUBTITLE_FONT, False),
+    ("kannada", _KANNADA_RE, KANNADA_SUBTITLE_FONT, False),
+    ("bengali", _BENGALI_RE, BENGALI_SUBTITLE_FONT, False),
+    ("gujarati", _GUJARATI_RE, GUJARATI_SUBTITLE_FONT, False),
+    ("gurmukhi", _GURMUKHI_RE, GURMUKHI_SUBTITLE_FONT, False),
+    ("oriya", _ORIYA_RE, ORIYA_SUBTITLE_FONT, False),
+    ("devanagari", _DEVANAGARI_RE, DEVANAGARI_SUBTITLE_FONT, False),
+    ("sinhala", _SINHALA_RE, SINHALA_SUBTITLE_FONT, False),
+    ("thai", _THAI_RE, THAI_SUBTITLE_FONT, False),
+]
+_SCRIPT_TO_LANG: Dict[str, str] = {
+    "telugu": "te",
+    "malayalam": "ml",
+    "tamil": "ta",
+    "kannada": "kn",
+    "bengali": "bn",
+    "gujarati": "gu",
+    "gurmukhi": "pa",
+    "oriya": "or",
+    "sinhala": "si",
+    "thai": "th",
+    "hebrew": "he",
+}
+_SCRIPT_TO_FONT: Dict[str, str] = {name: font for name, _, font, _ in _SCRIPT_SPECS}
+_RTL_SCRIPTS = {name for name, _, _, is_rtl in _SCRIPT_SPECS if is_rtl}
 _URDU_EXCLUSIVE_CHARS = set("ٹڈڑپچژگککہںھ۔ے")
 _ARABIC_EXCLUSIVE_CHARS = set("ةىيك")
 _URDU_LEXICAL_TOKENS = {
@@ -1119,7 +1173,8 @@ def _transliterate_devanagari_to_hinglish(token: str) -> str:
             i += 1
             continue
         else:
-            out.append(ch)
+            if not ("\u0900" <= ch <= "\u097F"):
+                out.append(ch)
             i += 1
             continue
 
@@ -1140,6 +1195,7 @@ def _transliterate_devanagari_to_hinglish(token: str) -> str:
 
     roman = "".join(out)
     roman = re.sub(r"aa+$", "a", roman)
+    roman = _DEVANAGARI_RE.sub("", roman)
     return f"{prefix}{roman}{suffix}"
 
 
@@ -1215,13 +1271,14 @@ def _transliterate_urdu_to_roman(token: str) -> str:
 
 def _inspect_script_counts(words: List[Dict[str, Any]]) -> Dict[str, int]:
     joined = " ".join(str(w.get("word", "")) for w in words)
-    return {
+    counts: Dict[str, int] = {
         "latin": len(_LATIN_ALPHA_RE.findall(joined)),
-        "devanagari": len(_DEVANAGARI_RE.findall(joined)),
-        "perso_arabic": len(_PERSO_ARABIC_RE.findall(joined)),
         "urdu_exclusive": sum(1 for ch in joined if ch in _URDU_EXCLUSIVE_CHARS),
         "arabic_exclusive": sum(1 for ch in joined if ch in _ARABIC_EXCLUSIVE_CHARS),
     }
+    for script_name, pattern, _, _ in _SCRIPT_SPECS:
+        counts[script_name] = len(pattern.findall(joined))
+    return counts
 
 
 def _resolve_spoken_language(
@@ -1240,10 +1297,19 @@ def _resolve_spoken_language(
     urdu_hits = sum(1 for t in tokens if t in _URDU_LEXICAL_TOKENS)
     arabic_hits = sum(1 for t in tokens if t in _ARABIC_LEXICAL_TOKENS or t.startswith("ال") or t.endswith("ة"))
 
-    if counts["devanagari"] > 0:
+    # Native regional Indic / non-Latin scripts should never be coerced into Hindi/Hinglish
+    dominant_native = max(
+        ((name, counts.get(name, 0)) for name in _SCRIPT_TO_LANG),
+        key=lambda item: item[1],
+        default=("", 0),
+    )
+    if dominant_native[1] > 0 and dominant_native[1] >= counts.get("devanagari", 0):
+        return _SCRIPT_TO_LANG[dominant_native[0]]
+
+    if counts.get("devanagari", 0) > 0:
         return "hi"
 
-    if counts["perso_arabic"] > 0:
+    if counts.get("perso_arabic", 0) > 0:
         urdu_score = counts["urdu_exclusive"] * 2 + urdu_hits * 2
         arabic_score = counts["arabic_exclusive"] + arabic_hits * 2
         if urdu_score > arabic_score or (lang_code in {"ur", "hi", "sd", "pa"} and urdu_score >= arabic_score):
@@ -1252,7 +1318,7 @@ def _resolve_spoken_language(
             return "ar"
         return "ur" if prob < 0.72 else (lang_code or "ar")
 
-    if lang_code in {"hi", "ur", "ar", "en"}:
+    if lang_code in {"hi", "ur", "ar", "en", "te", "ml", "ta", "kn", "bn", "gu", "pa", "or", "si", "th", "he"}:
         return lang_code
     return lang_code or "en"
 
@@ -1266,16 +1332,18 @@ def _normalize_clip_words_for_language(
     word timestamps:
       - 'hi' / 'ur': Hinglish / Roman-Urdu (transliterate Devanagari & Perso-Arabic; preserve English words)
       - 'ar': Preserve genuine Arabic script strictly
+      - Regional native scripts ('te', 'ml', 'ta', 'kn', 'bn', 'gu', 'pa', 'or', 'si', 'th', 'he'): preserve natively
       - 'en' / other: Preserve text cleanly (and transliterate stray Devanagari in code-switched Hinglish)
     """
     if not clip_words:
         return []
+    preserve_native_langs = {"ar", "te", "ml", "ta", "kn", "bn", "gu", "pa", "or", "si", "th", "he"}
     out: List[Dict[str, Any]] = []
     for w in clip_words:
         raw = str(w.get("word", "")).strip()
         if not raw:
             continue
-        if resolved_lang == "ar":
+        if resolved_lang in preserve_native_langs:
             norm_word = raw
         elif resolved_lang in {"hi", "ur"}:
             if _DEVANAGARI_RE.search(raw):
@@ -2050,6 +2118,105 @@ def _hex_to_ass_bgr(hex_str: str, fallback: str = "&H00FFFFFF") -> str:
     return f"&H00{bb}{gg}{rr}"
 
 
+def _classify_char_script(ch: str) -> Optional[str]:
+    if not ch or ch.isspace():
+        return None
+    if _LATIN_ALPHA_RE.match(ch):
+        return "latin"
+    for script_name, pattern, _, _ in _SCRIPT_SPECS:
+        if pattern.match(ch):
+            return script_name
+    return None
+
+
+def _select_base_subtitle_font(
+    clip_words: List[Dict[str, Any]],
+    requested_font: Optional[str],
+) -> Tuple[str, Dict[str, int], bool]:
+    counts = _inspect_script_counts(clip_words)
+    default_latin = requested_font if requested_font in VERIFIED_SUBTITLE_FONTS else SUBTITLE_FONT
+    non_latin = [
+        (name, counts.get(name, 0))
+        for name in _SCRIPT_TO_FONT
+        if counts.get(name, 0) > 0
+    ]
+    has_rtl = any(counts.get(name, 0) > 0 for name in _RTL_SCRIPTS)
+    if not non_latin:
+        return default_latin, counts, False
+    # Choose the dominant non-Latin script font whenever a clip contains non-Latin glyphs
+    dominant_script, _ = max(non_latin, key=lambda item: item[1])
+    return _SCRIPT_TO_FONT[dominant_script], counts, has_rtl
+
+
+def _format_ass_mixed_script_text(
+    raw_text: str,
+    base_font: str,
+    latin_font: str,
+    has_rtl: bool,
+) -> str:
+    """
+    Preserve ligatures/shaping inside every script run:
+      - RTL cues (Arabic/Hebrew/native Urdu): keep as one unbroken FriBidi paragraph wrapped
+        in Unicode RLE/PDF (\\u202B...\\u202C) without inline {\\fn...} tags so mixed RTL + Latin
+        + digits + punctuation stay in exact right-to-left reading order with Fontconfig fallback.
+      - LTR cues (Telugu/Malayalam/Indic/Thai/etc. + English): apply inline {\\fn...} overrides
+        only at script boundaries so native glyphs use Noto Sans and Latin uses the chosen font.
+    """
+    clean = raw_text.replace("{", "(").replace("}", ")").replace("\\", "/")
+    if not clean:
+        return ""
+
+    if has_rtl and any(_classify_char_script(ch) in _RTL_SCRIPTS for ch in clean):
+        return f"\u202b{clean}\u202c"
+
+    # Determine font for each character while keeping neutral spaces/digits/punctuation glued
+    # to the adjacent script run so shaping and kerning are never broken.
+    char_fonts: List[Optional[str]] = []
+    for ch in clean:
+        sc = _classify_char_script(ch)
+        if sc == "latin":
+            char_fonts.append(latin_font)
+        elif sc and sc in _SCRIPT_TO_FONT:
+            char_fonts.append(_SCRIPT_TO_FONT[sc])
+        else:
+            char_fonts.append(None)
+
+    # Forward-fill then backward-fill neutral characters with nearest script font
+    last_font: Optional[str] = None
+    for i, f in enumerate(char_fonts):
+        if f is not None:
+            last_font = f
+        elif last_font is not None:
+            char_fonts[i] = last_font
+    next_font: str = base_font
+    for i in range(len(char_fonts) - 1, -1, -1):
+        if char_fonts[i] is not None:
+            next_font = char_fonts[i] or base_font
+        else:
+            char_fonts[i] = next_font
+
+    # Group contiguous identical font runs
+    runs: List[Tuple[str, str]] = []
+    for ch, f in zip(clean, char_fonts):
+        run_font = f or base_font
+        if runs and runs[-1][0] == run_font:
+            runs[-1] = (run_font, runs[-1][1] + ch)
+        else:
+            runs.append((run_font, ch))
+
+    parts: List[str] = []
+    current_font = base_font
+    for run_font, seg in runs:
+        if run_font != current_font:
+            parts.append(f"{{\\fn{run_font}}}")
+            current_font = run_font
+        parts.append(seg)
+    if current_font != base_font:
+        parts.append(f"{{\\fn{base_font}}}")
+
+    return "".join(parts)
+
+
 def _write_ass_subtitles(
     words: List[Dict[str, Any]],
     start_sec: float,
@@ -2068,11 +2235,8 @@ def _write_ass_subtitles(
     if not clip_words:
         return False
 
-    joined_sample = " ".join(str(w.get("word", "")) for w in clip_words)
-    if _PERSO_ARABIC_RE.search(joined_sample):
-        chosen_font = ARABIC_SUBTITLE_FONT
-    else:
-        chosen_font = subtitle_font if subtitle_font in VERIFIED_SUBTITLE_FONTS else SUBTITLE_FONT
+    latin_font = subtitle_font if subtitle_font in VERIFIED_SUBTITLE_FONTS else SUBTITLE_FONT
+    chosen_font, script_counts, has_rtl = _select_base_subtitle_font(clip_words, latin_font)
     primary_ass = _hex_to_ass_bgr(subtitle_color or SUBTITLE_COLOR, "&H00FFFFFF")
     outline_ass = _hex_to_ass_bgr(outline_color or SUBTITLE_OUTLINE_COLOR, "&H00000000")
     pos = (position or SUBTITLE_POSITION).lower()
@@ -2107,16 +2271,16 @@ def _write_ass_subtitles(
     raw_cues: List[Tuple[float, float, str]] = []
     chunk: List[Dict[str, Any]] = []
 
-    for i, w in enumerate(clip_words):
+    for w in clip_words:
         if chunk:
             gap = w["start"] - chunk[-1]["end"]
             chunk_span = w["end"] - chunk[0]["start"]
-            prev_ends_sentence = bool(re.search(r'[.?!।]["\')\]]*$', str(chunk[-1]["word"]).strip()))
+            prev_ends_sentence = bool(re.search(r'[.?!।؟۔]["\')\]]*$', str(chunk[-1]["word"]).strip()))
             # Split cleanly at sentence endings, natural pauses, or once phrase hits 4 words / 2.6s
             if prev_ends_sentence or gap > 0.38 or len(chunk) >= 4 or chunk_span >= 2.6:
                 rel_s = max(0.0, chunk[0]["start"] - start_sec)
                 rel_e = min(clip_duration, max(rel_s + 0.5, chunk[-1]["end"] - start_sec))
-                caption_txt = " ".join(x["word"] for x in chunk).replace("{", "(").replace("}", ")")
+                caption_txt = " ".join(str(x["word"]) for x in chunk)
                 raw_cues.append((rel_s, rel_e, caption_txt))
                 chunk = []
         chunk.append(w)
@@ -2124,7 +2288,7 @@ def _write_ass_subtitles(
     if chunk:
         rel_s = max(0.0, chunk[0]["start"] - start_sec)
         rel_e = min(clip_duration, max(rel_s + 0.5, chunk[-1]["end"] - start_sec))
-        caption_txt = " ".join(x["word"] for x in chunk).replace("{", "(").replace("}", ")")
+        caption_txt = " ".join(str(x["word"]) for x in chunk)
         raw_cues.append((rel_s, rel_e, caption_txt))
 
     # Extend short cue dwell times smoothly up to next cue start - 0.04s so subtitles never flash off screen too quickly
@@ -2136,7 +2300,20 @@ def _write_ass_subtitles(
         final_e = max(rel_e, comfortable_end)
         if final_e <= rel_s:
             final_e = min(clip_duration, rel_s + 0.4)
-        events.append(f"Dialogue: 0,{_ass_ts(rel_s)},{_ass_ts(final_e)},ShortsBold,,0,0,0,,{caption_txt}")
+        styled_txt = _format_ass_mixed_script_text(caption_txt, chosen_font, latin_font, has_rtl)
+        events.append(f"Dialogue: 0,{_ass_ts(rel_s)},{_ass_ts(final_e)},ShortsBold,,0,0,0,,{styled_txt}")
+
+    active_scripts = {k: v for k, v in script_counts.items() if v > 0}
+    logger.info(
+        "[SUBTITLE_STYLE] font=%s latin_font=%s rtl=%s cues=%d pos=%s size=%s scripts=%s",
+        chosen_font,
+        latin_font,
+        has_rtl,
+        len(events),
+        pos,
+        sz_key,
+        json.dumps(active_scripts),
+    )
 
     with open(ass_path, "w", encoding="utf-8") as fh:
         fh.write(header + "\n".join(events) + "\n")

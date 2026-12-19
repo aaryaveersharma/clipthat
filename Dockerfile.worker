@@ -13,10 +13,73 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     fonts-liberation \
     fonts-jetbrains-mono \
+    fonts-noto-core \
     ca-certificates \
     curl \
     unzip \
+    && mkdir -p /usr/share/fonts/truetype/clipthat \
+    && curl -fsSL "https://github.com/google/fonts/raw/main/ofl/tajawal/Tajawal-Bold.ttf" -o /usr/share/fonts/truetype/clipthat/Tajawal-Bold.ttf \
+    && curl -fsSL "https://github.com/google/fonts/raw/main/ofl/bebasneue/BebasNeue-Regular.ttf" -o /usr/share/fonts/truetype/clipthat/BebasNeue-Regular.ttf \
+    && curl -fsSL "https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf" -o /usr/share/fonts/truetype/clipthat/Anton-Regular.ttf \
+    && curl -fsSL "https://github.com/google/fonts/raw/main/ofl/poppins/Poppins-Bold.ttf" -o /usr/share/fonts/truetype/clipthat/Poppins-Bold.ttf \
+    && curl -fsSL "https://github.com/google/fonts/raw/main/ofl/barlowcondensed/BarlowCondensed-ExtraBold.ttf" -o /usr/share/fonts/truetype/clipthat/BarlowCondensed-ExtraBold.ttf \
+    && curl -fsSL "https://github.com/google/fonts/raw/main/ofl/archivoblack/ArchivoBlack-Regular.ttf" -o /usr/share/fonts/truetype/clipthat/ArchivoBlack-Regular.ttf \
+    && curl -fsSL "https://github.com/google/fonts/raw/main/ofl/bangers/Bangers-Regular.ttf" -o /usr/share/fonts/truetype/clipthat/Bangers-Regular.ttf \
+    && mkdir -p /etc/fonts/conf.d \
+    && printf '%s\n' \
+       '<?xml version="1.0"?>' \
+       '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">' \
+       '<fontconfig>' \
+       '  <alias>' \
+       '    <family>sans-serif</family>' \
+       '    <prefer>' \
+       '      <family>Noto Sans</family>' \
+       '      <family>Noto Sans Arabic</family>' \
+       '      <family>Noto Sans Telugu</family>' \
+       '      <family>Noto Sans Malayalam</family>' \
+       '      <family>Noto Sans Tamil</family>' \
+       '      <family>Noto Sans Kannada</family>' \
+       '      <family>Noto Sans Bengali</family>' \
+       '      <family>Noto Sans Gujarati</family>' \
+       '      <family>Noto Sans Gurmukhi</family>' \
+       '      <family>Noto Sans Oriya</family>' \
+       '      <family>Noto Sans Devanagari</family>' \
+       '      <family>Noto Sans Sinhala</family>' \
+       '      <family>Noto Sans Thai</family>' \
+       '      <family>Noto Sans Hebrew</family>' \
+       '      <family>DejaVu Sans</family>' \
+       '    </prefer>' \
+       '  </alias>' \
+       '</fontconfig>' \
+       > /etc/fonts/conf.d/65-clipthat-multilingual.conf \
     && fc-cache -f \
+    && for fam in \
+       "Noto Sans" \
+       "Noto Sans Arabic" \
+       "Noto Nastaliq Urdu" \
+       "Noto Sans Telugu" \
+       "Noto Sans Malayalam" \
+       "Noto Sans Tamil" \
+       "Noto Sans Kannada" \
+       "Noto Sans Bengali" \
+       "Noto Sans Gujarati" \
+       "Noto Sans Gurmukhi" \
+       "Noto Sans Oriya" \
+       "Noto Sans Devanagari" \
+       "Noto Sans Sinhala" \
+       "Noto Sans Thai" \
+       "Noto Sans Hebrew" \
+       "Tajawal" \
+       "Bebas Neue" \
+       "Anton" \
+       "Poppins" \
+       "Barlow Condensed" \
+       "Archivo Black" \
+       "Bangers"; do \
+         fc-list : family | grep -Fq "$fam" || { echo "MISSING FONT: $fam" >&2; exit 1; }; \
+       done \
+    && ffmpeg -hide_banner -filters 2>/dev/null | grep -q " ass " \
+    && ffmpeg -hide_banner -buildconf 2>/dev/null | grep -q "enable-libfribidi" \
     && ARCH="$(uname -m)" \
     && if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then \
          DENO_URL="https://github.com/denoland/deno/releases/latest/download/deno-aarch64-unknown-linux-gnu.zip"; \

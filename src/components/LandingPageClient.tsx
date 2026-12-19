@@ -483,6 +483,27 @@ export function LandingPageClient() {
                         Clipper Hub · Join Waitlist
                       </button>
                       <Link
+                        href="/pricing"
+                        onClick={() => setMenuOpen(false)}
+                        className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors min-h-[44px] flex items-center"
+                      >
+                        Pricing
+                      </Link>
+                      <Link
+                        href="/gaming"
+                        onClick={() => setMenuOpen(false)}
+                        className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors min-h-[44px] flex items-center"
+                      >
+                        Gaming Clips
+                      </Link>
+                      <Link
+                        href="/podcast"
+                        onClick={() => setMenuOpen(false)}
+                        className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors min-h-[44px] flex items-center"
+                      >
+                        Podcast Cuts
+                      </Link>
+                      <Link
                         href="/buy-tokens"
                         onClick={() => setMenuOpen(false)}
                         className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors min-h-[44px] flex items-center"
