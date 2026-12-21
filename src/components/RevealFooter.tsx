@@ -36,12 +36,6 @@ export function RevealFooter() {
             <Link href="/pricing" className="hover:text-white underline-offset-4 hover:underline">
               Pricing
             </Link>
-            <Link href="/gaming" className="hover:text-white underline-offset-4 hover:underline">
-              Gaming Clips
-            </Link>
-            <Link href="/podcast" className="hover:text-white underline-offset-4 hover:underline">
-              Podcasts
-            </Link>
             <Link href="/dashboard" className="hover:text-white underline-offset-4 hover:underline">
               Dashboard
             </Link>

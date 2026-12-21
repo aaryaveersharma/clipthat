@@ -7,8 +7,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
   return [
     { url: `${baseUrl}/`, lastModified: lastUpdated },
     { url: `${baseUrl}/pricing`, lastModified: lastUpdated },
-    { url: `${baseUrl}/gaming`, lastModified: lastUpdated },
-    { url: `${baseUrl}/podcast`, lastModified: lastUpdated },
     { url: `${baseUrl}/clipper-hub`, lastModified: lastUpdated },
     { url: `${baseUrl}/referral`, lastModified: lastUpdated },
     { url: `${baseUrl}/support`, lastModified: lastUpdated },

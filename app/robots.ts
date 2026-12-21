@@ -10,8 +10,6 @@ export default function robots(): MetadataRoute.Robots {
         allow: [
           '/',
           '/pricing',
-          '/gaming',
-          '/podcast',
           '/clipper-hub',
           '/referral',
           '/support',

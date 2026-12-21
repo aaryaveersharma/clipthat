@@ -7,14 +7,12 @@ import {
   BadgePercent,
   Clock,
   Coins,
-  Gamepad2,
   Gift,
   HelpCircle,
   LayoutDashboard,
   LogIn,
   LogOut,
   Mail,
-  Mic2,
   Settings,
   ShieldCheck,
   Video,
@@ -59,8 +57,6 @@ export function DashboardDrawer({ open, onClose }: DashboardDrawerProps) {
 
   const secondaryItems = [
     { href: '/pricing', label: 'Pricing Plans', icon: BadgePercent },
-    { href: '/gaming', label: 'Gaming Clips', icon: Gamepad2 },
-    { href: '/podcast', label: 'Podcast Cuts', icon: Mic2 },
     { href: 'mailto:contact@clipthat.in', label: 'Contact', icon: Mail, external: true },
     { href: '/support', label: 'Creator Guide', icon: HelpCircle },
     { href: '/settings', label: 'Account Settings', icon: Settings },

@@ -177,7 +177,7 @@ export default function PricingPage() {
               Need help deciding which clips to generate?
             </h4>
             <p className="text-xs sm:text-sm text-[#141A12]/70 leading-relaxed">
-              Explore our specialized guides for <Link href="/gaming" className="text-[#2B74E4] font-medium underline">Gaming Videos &amp; Streams</Link> or <Link href="/podcast" className="text-[#2B74E4] font-medium underline">Podcasts &amp; Interviews</Link>.
+              Visit our support guide for answers on video limits, subtitle styles, permanent cloud storage, and automatic refunds.
             </p>
           </div>
           <Link href="/support" className="btn-clipthat-secondary text-xs sm:text-sm shrink-0">
